@@ -1,0 +1,249 @@
+import React, { useState, useEffect } from 'react';
+import { api } from '../services/api';
+import { useNavigate } from 'react-router-dom';
+import {
+  BookOpen,
+  Award,
+  Flame,
+  Clock,
+  CheckCircle2,
+  AlertCircle,
+  ArrowRight,
+  TrendingUp,
+  Sparkles
+} from 'lucide-react';
+import { AdaptiveRemediationModal } from '../components/common/AdaptiveRemediationModal';
+
+export const StudentDashboard: React.FC = () => {
+  const [stats, setStats] = useState<any>(null);
+  const [enrollments, setEnrollments] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedConcept, setSelectedConcept] = useState<string | null>(null);
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
+
+  const navigate = useNavigate();
+
+  const loadData = async () => {
+    try {
+      const [statsData, enrollData] = await Promise.all([
+        api.getStudentDashboardStats(),
+        api.getMyEnrollments(),
+      ]);
+      setStats(statsData);
+      setEnrollments(enrollData);
+    } catch (e) {
+      console.error('Failed to load dashboard data', e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  if (loading) {
+    return (
+      <div className="py-12 text-center text-sm text-academic-graphite font-serif">
+        Loading university academic workspace...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8">
+      {/* Top Welcome Editorial Banner */}
+      <div className="border-b border-academic-border pb-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div>
+          <span className="text-[10px] font-mono uppercase tracking-widest text-academic-forest font-semibold">
+            Academic Term 2026 • Scholar Portal
+          </span>
+          <h2 className="font-editorial text-3xl font-bold text-academic-ink mt-1">
+            Learning Progress & Mastery
+          </h2>
+          <p className="text-sm text-academic-graphite mt-1 font-serif italic">
+            Continuous progress tracking, AI-grounded tutoring, and verified academic credentials.
+          </p>
+        </div>
+
+        <button
+          onClick={() => navigate('/catalog')}
+          className="self-start md:self-auto inline-flex items-center gap-2 px-4 py-2 bg-academic-forest text-white text-xs font-semibold rounded-md shadow-academic-sm hover:bg-academic-forestHover transition-all"
+        >
+          <BookOpen className="w-3.5 h-3.5" /> Explore Course Catalog
+        </button>
+      </div>
+
+      {/* 4 Metric Cards in Editorial Academic Style */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+          <div className="flex items-center justify-between text-academic-graphite mb-2">
+            <span className="text-[11px] font-mono uppercase">Enrolled</span>
+            <BookOpen className="w-4 h-4 text-academic-forest" />
+          </div>
+          <p className="text-2xl font-bold text-academic-ink font-mono">{stats?.enrolled_courses_count || 0}</p>
+          <p className="text-[11px] text-academic-muted mt-1">{stats?.completed_courses_count || 0} courses completed</p>
+        </div>
+
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+          <div className="flex items-center justify-between text-academic-graphite mb-2">
+            <span className="text-[11px] font-mono uppercase">Avg Exam Score</span>
+            <TrendingUp className="w-4 h-4 text-academic-forest" />
+          </div>
+          <p className="text-2xl font-bold text-academic-ink font-mono">{stats?.average_score || 0}%</p>
+          <p className="text-[11px] text-academic-forest mt-1">Passing threshold: 70%</p>
+        </div>
+
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+          <div className="flex items-center justify-between text-academic-graphite mb-2">
+            <span className="text-[11px] font-mono uppercase">Study Streak</span>
+            <Flame className="w-4 h-4 text-academic-orange" />
+          </div>
+          <p className="text-2xl font-bold text-academic-ink font-mono">{stats?.learning_streak_days || 1} Days</p>
+          <p className="text-[11px] text-academic-muted mt-1">{stats?.total_learning_hours || 0} total lecture hours</p>
+        </div>
+
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+          <div className="flex items-center justify-between text-academic-graphite mb-2">
+            <span className="text-[11px] font-mono uppercase">Credentials</span>
+            <Award className="w-4 h-4 text-academic-orange" />
+          </div>
+          <p className="text-2xl font-bold text-academic-ink font-mono">{stats?.certificates_earned || 0}</p>
+          <p className="text-[11px] text-academic-muted mt-1">Accredited diplomas</p>
+        </div>
+      </div>
+
+      {/* Weak Concepts Alert & Remediation Box if student has struggle areas */}
+      {stats?.weak_concepts && stats.weak_concepts.length > 0 && (
+        <div className="p-5 bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 rounded-lg">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-academic-orange shrink-0 mt-0.5" />
+            <div className="flex-1">
+              <h3 className="font-editorial text-base font-bold text-academic-ink">
+                Adaptive Learning Remediation Triggered
+              </h3>
+              <p className="text-xs text-academic-graphite mt-0.5">
+                Our diagnostic engine identified {stats.weak_concepts.length} concepts where quiz accuracy was under 50%. Review these targeted micro-lessons to raise exam readiness.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {stats.weak_concepts.map((concept: string) => (
+                  <button
+                    key={concept}
+                    onClick={() => {
+                      setSelectedConcept(concept);
+                      // Use first enrollment section or fallback
+                      if (enrollments.length > 0) {
+                        api.getCourseDetail(enrollments[0].course_id).then(c => {
+                          if (c.sections && c.sections.length > 0) {
+                            setActiveSectionId(c.sections[0].id);
+                          }
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-academic-paper border border-amber-300 dark:border-amber-700 text-academic-ink text-xs font-semibold rounded shadow-academic-sm hover:border-academic-forest transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-academic-orange" />
+                    <span>Remediate: {concept}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Enrolled Courses Table */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="font-editorial text-xl font-bold text-academic-ink">
+            My Enrolled Curricula
+          </h3>
+          <span className="text-xs text-academic-graphite font-mono">
+            {enrollments.length} Active Courses
+          </span>
+        </div>
+
+        {enrollments.length === 0 ? (
+          <div className="p-8 text-center bg-academic-paper border border-academic-border rounded-lg text-academic-graphite text-xs">
+            You are not enrolled in any courses yet.{' '}
+            <button
+              onClick={() => navigate('/catalog')}
+              className="text-academic-forest font-semibold hover:underline"
+            >
+              Browse course catalog
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {enrollments.map((enr) => (
+              <div
+                key={enr.enrollment_id}
+                className="p-5 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm hover:shadow-academic-md transition-all flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 bg-academic-ivory border border-academic-borderSubtle rounded text-academic-forest font-semibold">
+                      {enr.academic_level}
+                    </span>
+                    {enr.is_completed && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-academic-forest font-bold">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Completed
+                      </span>
+                    )}
+                  </div>
+                  <h4 className="font-editorial text-lg font-bold text-academic-ink line-clamp-1">
+                    {enr.title}
+                  </h4>
+                  <p className="text-xs text-academic-graphite mt-1 line-clamp-2 leading-relaxed">
+                    {enr.description}
+                  </p>
+                  <p className="text-[11px] text-academic-muted mt-2">
+                    Faculty: <span className="text-academic-ink font-medium">{enr.teacher_name}</span> • {enr.sections_count} Sections
+                  </p>
+                </div>
+
+                <div className="mt-5 pt-4 border-t border-academic-borderSubtle">
+                  <div className="flex items-center justify-between text-xs mb-1.5 font-mono">
+                    <span className="text-academic-graphite">Progress</span>
+                    <span className="font-semibold text-academic-ink">{enr.progress_percentage}%</span>
+                  </div>
+                  <div className="w-full bg-academic-ivory h-2 rounded-full overflow-hidden border border-academic-borderSubtle">
+                    <div
+                      className="bg-academic-forest h-full rounded-full transition-all duration-500"
+                      style={{ width: `${Math.max(5, enr.progress_percentage)}%` }}
+                    />
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between">
+                    <span className="text-[10px] text-academic-muted font-mono">
+                      Enrolled: {new Date(enr.enrolled_at).toLocaleDateString()}
+                    </span>
+                    <button
+                      onClick={() => navigate(`/courses/${enr.course_id}`)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded shadow-academic-sm transition-all"
+                    >
+                      <span>Continue Lecture</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Adaptive Modal if user clicked remediation */}
+      {selectedConcept && (
+        <AdaptiveRemediationModal
+          conceptTag={selectedConcept}
+          sectionId={activeSectionId || ''}
+          onClose={() => {
+            setSelectedConcept(null);
+            loadData();
+          }}
+        />
+      )}
+    </div>
+  );
+};

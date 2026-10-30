@@ -1,0 +1,68 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-primary: #F7F6F2;
+  --bg-secondary: #FFFFFF;
+  --bg-surface: #F0EFEA;
+  --text-primary: #202421;
+  --text-secondary: #747A75;
+  --text-muted: #9BA19C;
+  --accent-primary: #245B49;
+  --accent-primary-hover: #1b4537;
+  --accent-secondary: #D8794A;
+  --highlight-sage: #E3EAE2;
+  --border-color: #E5E3DC;
+  --border-subtle: #ECEAE4;
+}
+
+.dark {
+  --bg-primary: #171B19;
+  --bg-secondary: #202623;
+  --bg-surface: #28302C;
+  --text-primary: #F1F0E9;
+  --text-secondary: #A4ADA5;
+  --text-muted: #7E8780;
+  --accent-primary: #91B99D;
+  --accent-primary-hover: #a5cca9;
+  --accent-secondary: #D98A69;
+  --highlight-sage: #26332B;
+  --border-color: #343D37;
+  --border-subtle: #2A332D;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary);
+}
+
+/* Editorial Serif Headings */
+.font-editorial {
+  font-family: 'Georgia', 'Cambria', serif;
+  letter-spacing: -0.02em;
+}
+
+/* Code Snippets */
+.font-code {
+  font-family: 'JetBrains Mono', monospace;
+}

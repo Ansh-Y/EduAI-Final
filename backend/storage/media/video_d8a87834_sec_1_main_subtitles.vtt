@@ -1,0 +1,18 @@
+WEBVTT
+
+1
+00:00.000 --> 00:03.431
+Welcome to Section 1 of Introduction to Machine
+
+2
+00:03.431 --> 00:06.863
+Learning. Today we lay the statistical foundations of
+
+3
+00:06.863 --> 00:10.295
+supervised learning, walking from loss function optimization through
+
+4
+00:10.295 --> 00:13.727
+gradient descent.
+
