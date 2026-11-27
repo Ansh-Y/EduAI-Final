@@ -50,7 +50,7 @@ export const Header: React.FC = () => {
         </div>
 
         {/* Quick Role Switcher Bar */}
-        <div className="hidden lg:flex items-center ml-8 bg-academic-ivory border border-academic-border rounded-md p-0.5 text-xs">
+        <div className="hidden md:flex items-center ml-4 lg:ml-8 bg-academic-ivory border border-academic-border rounded-md p-0.5 text-xs">
           <span className="px-2 text-[10px] font-mono text-academic-graphite uppercase">Role:</span>
           {(['student', 'teacher', 'hod', 'admin'] as const).map((r) => (
             <button

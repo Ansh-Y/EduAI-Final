@@ -339,7 +339,7 @@ def delete_course_endpoint(
 
 # Static file serving for notes and media
 @router.get("/notes/{filename}")
-def download_note_file(filename: str, db: Session = Depends(get_db)):
+def download_note_file(filename: str, inline: bool = False, db: Session = Depends(get_db)):
     file_path = os.path.join(settings.NOTES_DIR, filename)
     if not os.path.exists(file_path):
         # Attempt on-the-fly generation from DB if file missing on ephemeral /tmp storage
@@ -369,6 +369,12 @@ def download_note_file(filename: str, db: Session = Depends(get_db)):
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Note file not found")
     media_type = "application/pdf" if filename.endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if inline:
+        return FileResponse(
+            file_path,
+            media_type=media_type,
+            headers={"Content-Disposition": f'inline; filename="{filename}"'}
+        )
     return FileResponse(file_path, media_type=media_type, filename=filename)
 
 @router.get("/media/{filename}")

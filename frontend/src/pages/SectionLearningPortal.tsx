@@ -639,7 +639,7 @@ export const SectionLearningPortal: React.FC = () => {
           <div className="bg-academic-paper border border-academic-border rounded-lg overflow-hidden h-[650px] shadow-academic-sm">
             {pdfUrl ? (
               <iframe
-                src={`${pdfUrl}#toolbar=0`}
+                src={`${pdfUrl}?inline=true#toolbar=0`}
                 title="Smart Notes PDF Preview"
                 className="w-full h-full border-none"
               />
