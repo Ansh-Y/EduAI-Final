@@ -55,6 +55,7 @@ export const api = {
   generateCourse: (data: any) => apiRequest('/courses/generate', { method: 'POST', body: JSON.stringify(data) }),
   getGenerationJob: (jobId: string) => apiRequest(`/courses/jobs/${jobId}`),
   publishCourse: (id: string) => apiRequest(`/courses/${id}/publish`, { method: 'POST' }),
+  deleteCourse: (id: string) => apiRequest(`/courses/${id}`, { method: 'DELETE' }),
   approveCourse: (id: string, data: any) => apiRequest(`/courses/${id}/approve`, { method: 'POST', body: JSON.stringify(data) }),
   uploadMaterials: (courseId: string, formData: FormData) => apiRequest(`/courses/${courseId}/materials`, { method: 'POST', body: formData }),
 

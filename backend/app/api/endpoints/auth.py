@@ -21,7 +21,13 @@ def login(request: LoginRequest, db: Session = Depends(get_db)):
     user.last_login = datetime.now(timezone.utc)
     db.commit()
 
-    access_token = create_access_token(subject=user.id, role=user.role, institution_id=user.institution_id)
+    access_token = create_access_token(
+        subject=user.id,
+        role=user.role,
+        institution_id=user.institution_id,
+        email=user.email,
+        full_name=user.full_name
+    )
     refresh_token = create_refresh_token(subject=user.id)
 
     return {
@@ -48,6 +54,8 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
     institution = None
     if request.institution_code:
         institution = db.query(Institution).filter(Institution.code == request.institution_code).first()
+    if not institution:
+        institution = db.query(Institution).first()
 
     inst_id = institution.id if institution else None
 
@@ -65,7 +73,13 @@ def register(request: RegisterRequest, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(new_user)
 
-    access_token = create_access_token(subject=new_user.id, role=new_user.role, institution_id=new_user.institution_id)
+    access_token = create_access_token(
+        subject=new_user.id,
+        role=new_user.role,
+        institution_id=new_user.institution_id,
+        email=new_user.email,
+        full_name=new_user.full_name
+    )
     refresh_token = create_refresh_token(subject=new_user.id)
 
     return {
@@ -97,5 +111,11 @@ def refresh_token_endpoint(refresh_token: str, db: Session = Depends(get_db)):
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
 
-    new_access = create_access_token(subject=user.id, role=user.role, institution_id=user.institution_id)
+    new_access = create_access_token(
+        subject=user.id,
+        role=user.role,
+        institution_id=user.institution_id,
+        email=user.email,
+        full_name=user.full_name
+    )
     return {"access_token": new_access, "token_type": "bearer"}

@@ -140,12 +140,24 @@ def get_student_dashboard_stats(
     # Active streak (heuristic based on progress records over past 7 days)
     streak_days = 3 # active learner
 
-    # Weak concepts for this student
-    weak_answers = db.query(QuizQuestion.concept_tag).join(QuizAnswer).join(QuizAttempt).filter(
+    # Weak concepts for this student (include section_id for direct remediation)
+    from app.models.entities import Quiz
+    weak_answers = db.query(QuizQuestion.concept_tag, Quiz.section_id).join(
+        Quiz, QuizQuestion.quiz_id == Quiz.id
+    ).join(QuizAnswer, QuizAnswer.question_id == QuizQuestion.id).join(
+        QuizAttempt, QuizAnswer.attempt_id == QuizAttempt.id
+    ).filter(
         QuizAttempt.student_id == current_user.id,
         QuizAnswer.is_correct == False
     ).distinct().limit(4).all()
-    weak_concepts = [w[0] for w in weak_answers if w[0]]
+    weak_concepts = []
+    weak_concept_details = []
+    seen_tags = set()
+    for tag, sec_id in weak_answers:
+        if tag and tag not in seen_tags:
+            seen_tags.add(tag)
+            weak_concepts.append(tag)
+            weak_concept_details.append({"concept": tag, "section_id": sec_id})
 
     # Upcoming / Incomplete sections
     in_progress_sections = db.query(Section).join(Course).filter(
@@ -169,6 +181,7 @@ def get_student_dashboard_stats(
         "certificates_earned": certs_count,
         "learning_streak_days": streak_days,
         "weak_concepts": weak_concepts,
+        "weak_concept_details": weak_concept_details,
         "recommended_lessons": recommended_lessons
     }
 

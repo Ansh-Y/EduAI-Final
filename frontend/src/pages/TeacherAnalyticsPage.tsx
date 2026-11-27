@@ -17,6 +17,31 @@ import { Download, AlertCircle, TrendingUp, Users, BookOpen } from 'lucide-react
 export const TeacherAnalyticsPage: React.FC = () => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    try {
+      const token = localStorage.getItem('eduai_token');
+      const res = await fetch('/api/v1/analytics/export/csv', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error('Failed to export CSV');
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'eduai_analytics_export.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (e: any) {
+      alert(e.message || 'CSV export failed');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   useEffect(() => {
     const fetchAnalytics = async () => {
@@ -55,14 +80,13 @@ export const TeacherAnalyticsPage: React.FC = () => {
           </p>
         </div>
 
-        <a
-          href="/api/v1/analytics/export/csv"
-          target="_blank"
-          rel="noreferrer"
-          className="self-start md:self-auto inline-flex items-center gap-2 px-4 py-2 bg-academic-paper border border-academic-border rounded-md text-xs font-semibold text-academic-ink shadow-academic-sm hover:border-academic-forest transition-all"
+        <button
+          onClick={handleExportCsv}
+          disabled={exporting}
+          className="self-start md:self-auto inline-flex items-center gap-2 px-4 py-2 bg-academic-paper border border-academic-border rounded-md text-xs font-semibold text-academic-ink shadow-academic-sm hover:border-academic-forest transition-all disabled:opacity-50"
         >
-          <Download className="w-3.5 h-3.5 text-academic-forest" /> Export Analytics CSV
-        </a>
+          <Download className="w-3.5 h-3.5 text-academic-forest" /> {exporting ? 'Exporting...' : 'Export Analytics CSV'}
+        </button>
       </div>
 
       {/* Primary KPI Row */}

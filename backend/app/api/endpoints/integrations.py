@@ -1,4 +1,5 @@
 import os
+import shutil
 import httpx
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
@@ -17,7 +18,7 @@ def get_integrations_status(
 ):
     groq_configured = bool(settings.GROQ_API_KEY)
     supabase_configured = bool(settings.SUPABASE_URL and settings.SUPABASE_KEY)
-    ffmpeg_configured = os.path.exists("/opt/homebrew/bin/ffmpeg") or os.system("which ffmpeg > /dev/null 2>&1") == 0
+    ffmpeg_configured = bool(shutil.which("ffmpeg") or os.path.exists("/opt/homebrew/bin/ffmpeg"))
 
     integrations = [
         {
@@ -47,7 +48,7 @@ def get_integrations_status(
             "model": "v9.0+",
             "is_configured": ffmpeg_configured,
             "status": "connected" if ffmpeg_configured else "not_found",
-            "free_tier_warning": "Local binary. Free & unrestricted.",
+            "free_tier_warning": "Local/worker binary required for MP4 video synthesis.",
             "description": "High-performance video and audio rendering engine for lesson MP4s."
         },
         {
@@ -62,12 +63,12 @@ def get_integrations_status(
         },
         {
             "id": "whisper",
-            "name": "Whisper Speech Engine",
+            "name": "Subtitle & Transcript Engine",
             "category": "Speech-to-Text",
-            "model": "whisper-base",
+            "model": "WebVTT Sync",
             "is_configured": True,
-            "status": "connected",
-            "free_tier_warning": "Runs locally or via lightweight endpoint.",
+            "status": "standby",
+            "free_tier_warning": "Uses timed WebVTT alignment locally; Whisper GPU worker optional.",
             "description": "Automated WebVTT subtitle and transcript generation for lesson videos."
         },
         {
@@ -100,8 +101,10 @@ async def test_integration(provider_id: str, current_user: User = Depends(requir
             return {"provider": "groq", "success": False, "message": str(e)}
 
     elif provider_id == "ffmpeg":
-        code = os.system("/opt/homebrew/bin/ffmpeg -version > /dev/null 2>&1")
-        return {"provider": "ffmpeg", "success": code == 0, "message": "FFmpeg binary is operational and ready to render videos."}
+        ffmpeg_bin = shutil.which("ffmpeg") or ("/opt/homebrew/bin/ffmpeg" if os.path.exists("/opt/homebrew/bin/ffmpeg") else None)
+        if not ffmpeg_bin:
+            return {"provider": "ffmpeg", "success": False, "message": "FFmpeg binary not found in runtime (requires local or dedicated worker)."}
+        return {"provider": "ffmpeg", "success": True, "message": f"FFmpeg binary operational at {ffmpeg_bin}."}
 
     elif provider_id == "ollama":
         try:

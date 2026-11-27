@@ -1,9 +1,10 @@
+import os
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.core.security import decode_token
-from app.models.entities import User
+from app.core.security import decode_token, get_password_hash
+from app.models.entities import User, Institution
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
@@ -22,6 +23,30 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         raise credentials_exception
 
     user = db.query(User).filter(User.id == user_id).first()
+
+    # Fallback lookup by email in case of ephemeral serverless DB container switch
+    email = payload.get("email")
+    if user is None and email:
+        user = db.query(User).filter(User.email == email.lower()).first()
+
+    # If running on Vercel ephemeral SQLite without external DATABASE_URL and user registered in another container,
+    # restore the signed JWT user record safely into this container's DB
+    if user is None and os.getenv("VERCEL") and not os.getenv("DATABASE_URL") and email:
+        default_inst = db.query(Institution).first()
+        user = User(
+            id=user_id,
+            email=email.lower(),
+            hashed_password=get_password_hash("ephemeral-restored-session"),
+            full_name=payload.get("full_name") or email.split("@")[0],
+            role=payload.get("role") or "student",
+            institution_id=payload.get("institution_id") or (default_inst.id if default_inst else None),
+            is_active=True,
+            is_verified=True,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
     if user is None or not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive or non-existent user")
     return user

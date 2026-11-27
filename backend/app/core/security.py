@@ -20,7 +20,14 @@ def get_password_hash(password: str) -> str:
     hashed = bcrypt.hashpw(password.encode("utf-8")[:72], salt)
     return hashed.decode("utf-8")
 
-def create_access_token(subject: Union[str, Any], role: str, institution_id: Optional[str] = None, expires_delta: Optional[timedelta] = None) -> str:
+def create_access_token(
+    subject: Union[str, Any],
+    role: str,
+    institution_id: Optional[str] = None,
+    email: Optional[str] = None,
+    full_name: Optional[str] = None,
+    expires_delta: Optional[timedelta] = None
+) -> str:
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:
@@ -30,6 +37,8 @@ def create_access_token(subject: Union[str, Any], role: str, institution_id: Opt
         "sub": str(subject),
         "role": role,
         "institution_id": institution_id,
+        "email": email,
+        "full_name": full_name,
         "exp": expire,
         "type": "access"
     }

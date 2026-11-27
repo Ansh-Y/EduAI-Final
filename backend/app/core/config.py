@@ -10,7 +10,10 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # Database
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./backend/eduai.db")
+    DATABASE_URL: str = os.getenv(
+        "DATABASE_URL",
+        "sqlite:////tmp/eduai.db" if os.getenv("VERCEL") else "sqlite:///./backend/eduai.db"
+    )
 
     # Supabase (Optional external integration)
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
@@ -24,7 +27,7 @@ class Settings(BaseSettings):
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "llama3")
 
     # Storage paths
-    STORAGE_DIR: str = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "storage")
+    STORAGE_DIR: str = "/tmp/storage" if os.getenv("VERCEL") else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "storage")
     MEDIA_DIR: str = os.path.join(STORAGE_DIR, "media")
     UPLOADS_DIR: str = os.path.join(STORAGE_DIR, "uploads")
     NOTES_DIR: str = os.path.join(STORAGE_DIR, "notes")

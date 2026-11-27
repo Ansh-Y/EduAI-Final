@@ -1,7 +1,10 @@
 import os
 import shutil
 import asyncio
+import logging
 from typing import List, Optional
+
+logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -24,20 +27,25 @@ from app.services.feedback_events import trigger_feedback_event
 router = APIRouter()
 
 @router.post("/generate", response_model=GenerationJobResponse)
-def generate_course_endpoint(
+async def generate_course_endpoint(
     request: CourseGenerationRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_role(["teacher", "admin"])),
     db: Session = Depends(get_db)
 ):
+    inst_id = current_user.institution_id
+    if not inst_id:
+        default_inst = db.query(Institution).first()
+        inst_id = default_inst.id if default_inst else "default-inst"
+
     # Find or use department
-    dept = db.query(Department).filter(Department.institution_id == current_user.institution_id).first()
+    dept = db.query(Department).filter(Department.institution_id == inst_id).first()
     dept_id = current_user.department_id or (dept.id if dept else None)
     
     if not dept_id:
         # Create default department if none exists for this institution
         dept = Department(
-            institution_id=current_user.institution_id,
+            institution_id=inst_id,
             name="School of Computing & Data Sciences",
             code="CS-DEPT"
         )
@@ -48,7 +56,7 @@ def generate_course_endpoint(
 
     # Create Course Record
     new_course = Course(
-        institution_id=current_user.institution_id,
+        institution_id=inst_id,
         department_id=dept_id,
         teacher_id=current_user.id,
         title=request.title,
@@ -77,14 +85,24 @@ def generate_course_endpoint(
     db.commit()
     db.refresh(job)
 
-    # Launch background asynchronous pipeline
-    background_tasks.add_task(
-        run_course_generation_pipeline,
-        job.id,
-        new_course.id,
-        request.prompt,
-        request.number_of_sections
-    )
+    if os.getenv("VERCEL"):
+        # Serverless freezes background tasks after response, so execute pipeline inline
+        await run_course_generation_pipeline(
+            job.id,
+            new_course.id,
+            request.prompt,
+            request.number_of_sections
+        )
+        db.refresh(job)
+    else:
+        # Launch background asynchronous pipeline locally
+        background_tasks.add_task(
+            run_course_generation_pipeline,
+            job.id,
+            new_course.id,
+            request.prompt,
+            request.number_of_sections
+        )
 
     return job
 
@@ -304,10 +322,50 @@ def approve_course_endpoint(
         "comment": course.approval_comment
     }
 
+@router.delete("/{course_id}")
+def delete_course_endpoint(
+    course_id: str,
+    current_user: User = Depends(require_role(["teacher", "admin"])),
+    db: Session = Depends(get_db)
+):
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found")
+    if current_user.role == "teacher" and course.teacher_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not permitted to delete another faculty member's course")
+    db.delete(course)
+    db.commit()
+    return {"message": "Course deleted successfully"}
+
 # Static file serving for notes and media
 @router.get("/notes/{filename}")
-def download_note_file(filename: str):
+def download_note_file(filename: str, db: Session = Depends(get_db)):
     file_path = os.path.join(settings.NOTES_DIR, filename)
+    if not os.path.exists(file_path):
+        # Attempt on-the-fly generation from DB if file missing on ephemeral /tmp storage
+        art = db.query(GeneratedArtifact).filter(GeneratedArtifact.file_url.endswith(filename)).first()
+        if art and art.section:
+            sec = art.section
+            course = sec.course
+            script_art = db.query(GeneratedArtifact).filter(
+                GeneratedArtifact.section_id == sec.id,
+                GeneratedArtifact.artifact_type == "script"
+            ).first()
+            s_data = (script_art.content_json if script_art and script_art.content_json else {
+                "title": sec.title,
+                "bloom_level": sec.bloom_level,
+                "exam_importance": sec.exam_importance,
+                "learning_objectives": ["Understand core mechanisms"],
+                "concepts": [],
+                "summary": "Core summary."
+            })
+            if filename.endswith(".pdf"):
+                from app.services.pdf_generator import generate_notes_pdf
+                generate_notes_pdf(course.title, sec.title, s_data, filename)
+            elif filename.endswith(".docx"):
+                from app.services.docx_generator import generate_notes_docx
+                generate_notes_docx(course.title, sec.title, s_data, filename)
+
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Note file not found")
     media_type = "application/pdf" if filename.endswith(".pdf") else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

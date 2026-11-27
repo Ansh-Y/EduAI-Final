@@ -25,8 +25,17 @@ export const BulkEnrollmentPage: React.FC = () => {
     }
   };
 
-  const handleDownloadSample = () => {
-    const csvContent = "data:text/csv;charset=utf-8,email,course_id,department,semester\nstudent1@eduai.edu,0ecb0142-5793-4da1-aa79-b115aa7d95c5,CS,Fall 2026\nstudent2@eduai.edu,0ecb0142-5793-4da1-aa79-b115aa7d95c5,CS,Fall 2026";
+  const handleDownloadSample = async () => {
+    let sampleCourseId = "sample-course-id";
+    try {
+      const courses = await api.getCourses();
+      if (courses && courses.length > 0) {
+        sampleCourseId = courses[0].id;
+      }
+    } catch {
+      // Fallback
+    }
+    const csvContent = `data:text/csv;charset=utf-8,email,course_id,department,semester\nstudent1@eduai.edu,${sampleCourseId},CS,Fall 2026\nstudent2@eduai.edu,${sampleCourseId},CS,Fall 2026`;
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);

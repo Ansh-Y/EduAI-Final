@@ -218,6 +218,9 @@ async def run_course_generation_pipeline(job_id: str, course_id: str, prompt: st
             job.progress_percent = base_progress + 8
             db.commit()
 
+            import shutil
+            ffmpeg_available = bool(shutil.which("ffmpeg") or os.path.exists("/opt/homebrew/bin/ffmpeg")) and not os.getenv("VERCEL")
+
             key_points = [c.get("title", "") for c in s_data.get("concepts", [])]
             if not key_points:
                 key_points = s_data.get("learning_objectives", ["Core Principles", "Empirical Evaluation"])
@@ -225,33 +228,46 @@ async def run_course_generation_pipeline(job_id: str, course_id: str, prompt: st
             main_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_main.mp4"
             summary_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_summary.mp4"
 
-            try:
-                generate_lesson_video(
-                    course_title=course.title,
-                    section_title=section.title,
-                    narration_script=s_data.get("narration_script", ""),
-                    key_points=key_points,
-                    output_filename=main_video_file,
-                    is_summary=False
-                )
-                main_vid_status = "completed"
-            except Exception as e:
-                logger.error(f"Main video gen error: {e}")
-                main_vid_status = "failed"
+            main_vid_url = None
+            sum_vid_url = None
+            vid_error = None
 
-            try:
-                generate_lesson_video(
-                    course_title=course.title,
-                    section_title=f"Summary: {section.title}",
-                    narration_script=s_data.get("summary", "Key takeaway points from this lecture."),
-                    key_points=key_points[:3],
-                    output_filename=summary_video_file,
-                    is_summary=True
-                )
-                summary_vid_status = "completed"
-            except Exception as e:
-                logger.error(f"Summary video gen error: {e}")
-                summary_vid_status = "failed"
+            if ffmpeg_available:
+                try:
+                    generate_lesson_video(
+                        course_title=course.title,
+                        section_title=section.title,
+                        narration_script=s_data.get("narration_script", ""),
+                        key_points=key_points,
+                        output_filename=main_video_file,
+                        is_summary=False
+                    )
+                    main_vid_status = "completed"
+                    main_vid_url = f"/api/v1/courses/media/{main_video_file}"
+                except Exception as e:
+                    logger.error(f"Main video gen error: {e}")
+                    main_vid_status = "failed"
+                    vid_error = str(e)
+
+                try:
+                    generate_lesson_video(
+                        course_title=course.title,
+                        section_title=f"Summary: {section.title}",
+                        narration_script=s_data.get("summary", "Key takeaway points from this lecture."),
+                        key_points=key_points[:3],
+                        output_filename=summary_video_file,
+                        is_summary=True
+                    )
+                    summary_vid_status = "completed"
+                    sum_vid_url = f"/api/v1/courses/media/{summary_video_file}"
+                except Exception as e:
+                    logger.error(f"Summary video gen error: {e}")
+                    summary_vid_status = "failed"
+                    vid_error = str(e)
+            else:
+                main_vid_status = "unavailable"
+                summary_vid_status = "unavailable"
+                vid_error = "FFmpeg binary unavailable in serverless runtime; interactive slide lecture active."
 
             art_main_vid = db.query(GeneratedArtifact).filter(
                 GeneratedArtifact.section_id == section.id,
@@ -261,13 +277,15 @@ async def run_course_generation_pipeline(job_id: str, course_id: str, prompt: st
                 art_main_vid = GeneratedArtifact(
                     section_id=section.id,
                     artifact_type="main_video",
-                    file_url=f"/api/v1/courses/media/{main_video_file}",
-                    status=main_vid_status
+                    file_url=main_vid_url,
+                    status=main_vid_status,
+                    error_message=vid_error
                 )
                 db.add(art_main_vid)
             else:
-                art_main_vid.file_url = f"/api/v1/courses/media/{main_video_file}"
+                art_main_vid.file_url = main_vid_url
                 art_main_vid.status = main_vid_status
+                art_main_vid.error_message = vid_error
 
             art_sum_vid = db.query(GeneratedArtifact).filter(
                 GeneratedArtifact.section_id == section.id,
@@ -277,13 +295,15 @@ async def run_course_generation_pipeline(job_id: str, course_id: str, prompt: st
                 art_sum_vid = GeneratedArtifact(
                     section_id=section.id,
                     artifact_type="summary_video",
-                    file_url=f"/api/v1/courses/media/{summary_video_file}",
-                    status=summary_vid_status
+                    file_url=sum_vid_url,
+                    status=summary_vid_status,
+                    error_message=vid_error
                 )
                 db.add(art_sum_vid)
             else:
-                art_sum_vid.file_url = f"/api/v1/courses/media/{summary_video_file}"
+                art_sum_vid.file_url = sum_vid_url
                 art_sum_vid.status = summary_vid_status
+                art_sum_vid.error_message = vid_error
             db.commit()
 
         # Step 4: Finalize Job

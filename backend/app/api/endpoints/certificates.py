@@ -56,6 +56,19 @@ def download_certificate_pdf(code: str, db: Session = Depends(get_db)):
     pdf_path = os.path.join(settings.CERTIFICATES_DIR, filename)
 
     if not os.path.exists(pdf_path):
+        from app.services.certificate_generator import generate_certificate_pdf
+        student_name = cert.student.full_name if cert.student else "Enrolled Student"
+        course_title = cert.course.title if cert.course else "Accredited University Course"
+        inst_name = cert.course.institution.name if (cert.course and cert.course.institution) else "EduAI University"
+        generate_certificate_pdf(
+            student_name=student_name,
+            course_title=course_title,
+            institution_name=inst_name,
+            certificate_code=cert.certificate_code,
+            issued_at=cert.issued_at
+        )
+
+    if not os.path.exists(pdf_path):
         raise HTTPException(status_code=404, detail="Certificate file not generated")
 
     return FileResponse(

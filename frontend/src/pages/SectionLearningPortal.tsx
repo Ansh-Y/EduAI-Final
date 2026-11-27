@@ -33,9 +33,17 @@ export const SectionLearningPortal: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
   const [watchPercentage, setWatchPercentage] = useState<number>(0);
-  const [videoDuration, setVideoDuration] = useState<number>(0);
+  const [videoDuration, setVideoDuration] = useState<number>(600);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [mainVideoError, setMainVideoError] = useState(false);
+  const [summaryVideoError, setSummaryVideoError] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [progressSavedMsg, setProgressSavedMsg] = useState<string | null>(null);
+
+  const currentTimeRef = useRef(0);
+  const durationRef = useRef(600);
+  const watchPctRef = useRef(0);
 
   // Quiz State
   const [quiz, setQuiz] = useState<any>(null);
@@ -56,24 +64,38 @@ export const SectionLearningPortal: React.FC = () => {
 
   const navigate = useNavigate();
 
-  // Load Course and Section Data
+  // Load existing progress + Course and Section Data
   useEffect(() => {
     const fetchData = async () => {
       if (!courseId || !sectionId) return;
+      setMainVideoError(false);
+      setSummaryVideoError(false);
       try {
-        const [cData, sData] = await Promise.all([
+        const [cData, sData, pData] = await Promise.all([
           api.getCourseDetail(courseId),
           api.getSection(sectionId),
+          api.getStudentCourseProgress(courseId).catch(() => null),
         ]);
         setCourse(cData);
         setSection(sData);
+
+        const secProg = pData?.sections?.[sectionId];
+        if (secProg) {
+          const pct = Math.round(secProg.video_watch_percentage || 0);
+          setWatchPercentage(pct);
+          watchPctRef.current = pct;
+          setCurrentTime(secProg.video_watched_seconds || 0);
+          currentTimeRef.current = secProg.video_watched_seconds || 0;
+          setVideoDuration(secProg.video_duration_seconds || 600);
+          durationRef.current = secProg.video_duration_seconds || 600;
+        }
 
         // Fetch Quiz if available
         try {
           const qData = await api.getQuiz(sData.id);
           setQuiz(qData);
         } catch {
-          // If section has separate quiz
+          // If section has no quiz
         }
       } catch (e) {
         console.error(e);
@@ -82,36 +104,93 @@ export const SectionLearningPortal: React.FC = () => {
       }
     };
     fetchData();
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
   }, [courseId, sectionId]);
+
+  const syncProgressToServer = async (watchedSec?: number, durSec?: number) => {
+    if (!sectionId) return;
+    const w = watchedSec ?? currentTimeRef.current;
+    const d = durSec ?? (durationRef.current || 600);
+    if (w <= 0) return;
+    try {
+      await api.updateVideoProgress({
+        section_id: sectionId,
+        watched_seconds: w,
+        duration_seconds: d,
+      });
+    } catch {
+      // Silently handle transient progress error
+    }
+  };
 
   // Video Progress Tracker
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
     const curr = videoRef.current.currentTime;
     const dur = videoRef.current.duration || 600;
+    currentTimeRef.current = curr;
+    durationRef.current = dur;
     setCurrentTime(curr);
     setVideoDuration(dur);
     const pct = Math.min(100, Math.round((curr / dur) * 100));
-    setWatchPercentage(prev => Math.max(prev, pct));
+    if (pct > watchPctRef.current) {
+      const crossed80 = watchPctRef.current < 80 && pct >= 80;
+      watchPctRef.current = pct;
+      setWatchPercentage(pct);
+      if (crossed80) {
+        syncProgressToServer(curr, dur);
+      }
+    }
   };
 
-  // Sync Video Progress to Backend periodically
+  // Sync Video Progress to Backend every 5s cleanly without resetting on every frame
   useEffect(() => {
-    if (!sectionId || watchPercentage === 0) return;
-    const syncProgress = async () => {
-      try {
-        await api.updateVideoProgress({
-          section_id: sectionId,
-          watched_seconds: currentTime,
-          duration_seconds: videoDuration || 600,
-        });
-      } catch {
-        // Silently handle transient progress error
+    if (!sectionId) return;
+    const interval = setInterval(() => {
+      if (watchPctRef.current > 0) {
+        syncProgressToServer();
+      }
+    }, 5000);
+    return () => {
+      clearInterval(interval);
+      if (watchPctRef.current > 0) {
+        syncProgressToServer();
       }
     };
-    const interval = setInterval(syncProgress, 10000);
-    return () => clearInterval(interval);
-  }, [sectionId, currentTime, videoDuration, watchPercentage]);
+  }, [sectionId]);
+
+  const handleToggleSpeech = (text: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (isSpeaking) {
+      window.speechSynthesis.cancel();
+      setIsSpeaking(false);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = playbackSpeed;
+    utter.onend = () => setIsSpeaking(false);
+    utter.onerror = () => setIsSpeaking(false);
+    setIsSpeaking(true);
+    window.speechSynthesis.speak(utter);
+  };
+
+  const handleMarkLectureStudied = async () => {
+    if (!sectionId) return;
+    const dur = durationRef.current || 600;
+    const targetWatched = Math.max(currentTimeRef.current, dur * 0.85);
+    currentTimeRef.current = targetWatched;
+    watchPctRef.current = 85;
+    setCurrentTime(targetWatched);
+    setWatchPercentage(85);
+    await syncProgressToServer(targetWatched, dur);
+    setProgressSavedMsg('Lecture engagement recorded (85%). Section video requirement satisfied!');
+    setTimeout(() => setProgressSavedMsg(null), 5000);
+  };
 
   const handleSpeedChange = (speed: number) => {
     setPlaybackSpeed(speed);
@@ -288,7 +367,7 @@ export const SectionLearningPortal: React.FC = () => {
       {activeTab === 'main_video' && (
         <div className="space-y-6">
           <div className="bg-academic-paper border border-academic-border rounded-lg overflow-hidden shadow-academic-md">
-            {mainVideoUrl ? (
+            {mainVideoUrl && !mainVideoError ? (
               <div className="relative aspect-video bg-black flex items-center justify-center">
                 <video
                   ref={videoRef}
@@ -296,7 +375,11 @@ export const SectionLearningPortal: React.FC = () => {
                   controls
                   onTimeUpdate={handleTimeUpdate}
                   onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
+                  onPause={() => {
+                    setIsPlaying(false);
+                    syncProgressToServer();
+                  }}
+                  onError={() => setMainVideoError(true)}
                   className="w-full h-full object-contain"
                 >
                   <track
@@ -310,10 +393,51 @@ export const SectionLearningPortal: React.FC = () => {
                 </video>
               </div>
             ) : (
-              <div className="aspect-video bg-academic-ivory flex flex-col items-center justify-center text-academic-graphite text-xs p-8 text-center">
-                <Video className="w-10 h-10 mb-2 opacity-50 text-academic-forest" />
-                <p className="font-semibold text-academic-ink">Lecture Video Rendering</p>
-                <p className="mt-1">Video artifact is being processed by FFmpeg. Check back shortly or view Smart Notes.</p>
+              <div className="p-8 bg-academic-ivory space-y-5 border-b border-academic-border">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-academic-border">
+                  <div>
+                    <span className="text-[10px] font-mono uppercase text-academic-orange font-semibold">
+                      Interactive Slide & Narration Lecture Mode
+                    </span>
+                    <h3 className="font-editorial text-2xl font-bold text-academic-ink mt-1">
+                      {section?.title}
+                    </h3>
+                    <p className="text-[11px] text-academic-graphite mt-1">
+                      MP4 video encoding requires FFmpeg (run locally or via GPU worker). Use the interactive lecture narration and slide reader below.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleToggleSpeech(scriptData.narration_script || section?.title || '')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-academic-paper border border-academic-border rounded text-xs font-semibold text-academic-ink hover:border-academic-forest transition-all"
+                    >
+                      <Volume2 className="w-4 h-4 text-academic-forest" />
+                      <span>{isSpeaking ? 'Stop Audio' : 'Play Narration'}</span>
+                    </button>
+                    <button
+                      onClick={handleMarkLectureStudied}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded shadow-academic-sm transition-all"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{watchPercentage >= 80 ? 'Lecture Completed (≥80%)' : 'Complete Lecture Study'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {progressSavedMsg && (
+                  <div className="p-3 bg-academic-sage/40 border border-academic-forest text-academic-forest rounded text-xs font-semibold">
+                    {progressSavedMsg}
+                  </div>
+                )}
+
+                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-3">
+                  <span className="text-[10px] font-mono uppercase text-academic-forest font-bold block">
+                    Verbatim Lecture Narration
+                  </span>
+                  <p className="text-sm text-academic-ink font-serif leading-relaxed whitespace-pre-line">
+                    {scriptData.narration_script || 'Lecture narration transcript is being prepared.'}
+                  </p>
+                </div>
               </div>
             )}
 
@@ -379,17 +503,44 @@ export const SectionLearningPortal: React.FC = () => {
       {activeTab === 'summary_video' && (
         <div className="space-y-6">
           <div className="bg-academic-paper border border-academic-border rounded-lg overflow-hidden shadow-academic-md">
-            {summaryVideoUrl ? (
+            {summaryVideoUrl && !summaryVideoError ? (
               <div className="relative aspect-video bg-black flex items-center justify-center">
-                <video src={summaryVideoUrl} controls className="w-full h-full object-contain">
+                <video
+                  src={summaryVideoUrl}
+                  controls
+                  onError={() => setSummaryVideoError(true)}
+                  className="w-full h-full object-contain"
+                >
                   Your browser does not support the video tag.
                 </video>
               </div>
             ) : (
-              <div className="aspect-video bg-academic-ivory flex flex-col items-center justify-center text-academic-graphite text-xs p-8 text-center">
-                <Clock className="w-10 h-10 mb-2 opacity-50 text-academic-orange" />
-                <p className="font-semibold text-academic-ink">Summary Video Unavailable</p>
-                <p className="mt-1">Rendering high-speed executive summary recap.</p>
+              <div className="p-8 bg-academic-ivory space-y-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-5 h-5 text-academic-orange" />
+                    <h3 className="font-editorial text-xl font-bold text-academic-ink">
+                      Executive Recap & Chapter Cards
+                    </h3>
+                  </div>
+                  <button
+                    onClick={() => handleToggleSpeech(scriptData.summary || section?.title || '')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-academic-paper border border-academic-border rounded text-xs font-semibold text-academic-ink hover:border-academic-forest"
+                  >
+                    <Volume2 className="w-3.5 h-3.5 text-academic-orange" />
+                    <span>{isSpeaking ? 'Stop Recap Audio' : 'Listen to Recap'}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {(scriptData.learning_objectives || ['Core Principles', 'Mathematical Formulations', 'Exam Applications']).slice(0, 3).map((obj: string, i: number) => (
+                    <div key={i} className="p-4 bg-academic-paper border border-academic-border rounded text-xs">
+                      <span className="text-[10px] font-mono text-academic-orange font-bold uppercase block mb-1">
+                        Key Takeaway 0{i + 1}
+                      </span>
+                      <p className="font-medium text-academic-ink leading-relaxed">{obj}</p>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -438,6 +589,50 @@ export const SectionLearningPortal: React.FC = () => {
                 </a>
               )}
             </div>
+          </div>
+
+          {/* Structured Editorial Smart Notes Reader */}
+          <div className="p-6 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm space-y-5">
+            <div>
+              <span className="text-[10px] font-mono uppercase text-academic-forest font-bold">
+                Structured Academic Study Guide
+              </span>
+              <h4 className="font-editorial text-xl font-bold text-academic-ink mt-1">
+                {section?.title}
+              </h4>
+            </div>
+
+            {scriptData.learning_objectives && (
+              <div className="space-y-1.5">
+                <h5 className="text-xs font-mono uppercase font-bold text-academic-ink">Learning Objectives</h5>
+                <ul className="list-disc pl-5 text-xs text-academic-graphite space-y-1">
+                  {scriptData.learning_objectives.map((obj: string, i: number) => (
+                    <li key={i}>{obj}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {scriptData.concepts && scriptData.concepts.map((c: any, idx: number) => (
+              <div key={idx} className="p-4 bg-academic-ivory border border-academic-borderSubtle rounded space-y-2 text-xs">
+                <h5 className="font-editorial text-base font-bold text-academic-forest">{c.title}</h5>
+                <p className="text-academic-ink"><strong>Definition:</strong> {c.definition}</p>
+                <p className="text-academic-graphite leading-relaxed">{c.explanation}</p>
+                {c.formula && (
+                  <pre className="p-2.5 bg-academic-paper border border-academic-border rounded font-mono text-[11px] text-academic-orange overflow-x-auto">
+                    {c.formula}
+                  </pre>
+                )}
+                {c.code_example && (
+                  <pre className="p-2.5 bg-academic-paper border border-academic-border rounded font-mono text-[11px] text-academic-ink overflow-x-auto">
+                    {c.code_example}
+                  </pre>
+                )}
+                {c.practical_example && (
+                  <p className="text-[11px] text-academic-muted"><strong>Application:</strong> {c.practical_example}</p>
+                )}
+              </div>
+            ))}
           </div>
 
           {/* In-Browser PDF Preview */}

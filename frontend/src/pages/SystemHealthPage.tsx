@@ -87,7 +87,9 @@ export const SystemHealthPage: React.FC = () => {
           <p className="text-xl font-bold text-academic-forest">
             {health?.database_connected ? 'CONNECTED' : 'OFFLINE'}
           </p>
-          <p className="text-[10px] text-academic-muted mt-1 font-sans">Relational PostgreSQL Engine</p>
+          <p className="text-[10px] text-academic-muted mt-1 font-sans">
+            Mode: {health?.database_mode || 'Relational Engine'}
+          </p>
         </div>
 
         <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">

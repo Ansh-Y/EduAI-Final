@@ -21,7 +21,10 @@ async def get_adaptive_recommendation(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    section = db.query(Section).filter(Section.id == section_id).first()
+    if section_id == "sec-default":
+        section = db.query(Section).first()
+    else:
+        section = db.query(Section).filter(Section.id == section_id).first()
     if not section:
         raise HTTPException(status_code=404, detail="Section not found")
 

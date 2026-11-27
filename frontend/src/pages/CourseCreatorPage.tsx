@@ -42,10 +42,17 @@ export const CourseCreatorPage: React.FC = () => {
       if (uploadedFile && job.course_id) {
         const formData = new FormData();
         formData.append('file', uploadedFile);
-        api.uploadMaterials(job.course_id, formData).catch(console.error);
+        await api.uploadMaterials(job.course_id, formData).catch(console.error);
       }
 
-      // Start Polling Job Status
+      if (job.status === 'completed') {
+        setTimeout(() => {
+          navigate(`/teacher/courses/${job.course_id}/builder`);
+        }, 900);
+        return;
+      }
+
+      // Start Polling Job Status when running async locally
       const pollInterval = setInterval(async () => {
         try {
           const updated = await api.getGenerationJob(job.id);
@@ -58,6 +65,7 @@ export const CourseCreatorPage: React.FC = () => {
             }, 1200);
           } else if (updated.status === 'failed') {
             clearInterval(pollInterval);
+            setLoading(false);
           }
         } catch {
           // Ignore transient poll error

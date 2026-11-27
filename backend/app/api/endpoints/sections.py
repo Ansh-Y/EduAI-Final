@@ -97,27 +97,58 @@ async def regenerate_artifact(
         "summary": "Key summary points."
     }
 
+    def _upsert_artifact(atype: str, status_val: str, url: str = None, content: dict = None, err: str = None):
+        art = db.query(GeneratedArtifact).filter(
+            GeneratedArtifact.section_id == section.id,
+            GeneratedArtifact.artifact_type == atype
+        ).first()
+        if not art:
+            art = GeneratedArtifact(section_id=section.id, artifact_type=atype)
+            db.add(art)
+        art.status = status_val
+        if url is not None:
+            art.file_url = url
+        if content is not None:
+            art.content_json = content
+        art.error_message = err
+        db.commit()
+
+    import os, shutil
+    ffmpeg_ok = bool(shutil.which("ffmpeg") or os.path.exists("/opt/homebrew/bin/ffmpeg")) and not os.getenv("VERCEL")
+
     if artifact_type == "notes_pdf":
         fname = f"notes_{course.id[:8]}_sec_{section.section_number}.pdf"
         generate_notes_pdf(course.title, section.title, s_data, fname)
-        return {"status": "completed", "file_url": f"/api/v1/courses/notes/{fname}"}
+        url = f"/api/v1/courses/notes/{fname}"
+        _upsert_artifact("notes_pdf", "completed", url=url)
+        return {"status": "completed", "file_url": url}
 
     elif artifact_type == "notes_docx":
         fname = f"notes_{course.id[:8]}_sec_{section.section_number}.docx"
         generate_notes_docx(course.title, section.title, s_data, fname)
-        return {"status": "completed", "file_url": f"/api/v1/courses/notes/{fname}"}
+        url = f"/api/v1/courses/notes/{fname}"
+        _upsert_artifact("notes_docx", "completed", url=url)
+        return {"status": "completed", "file_url": url}
 
     elif artifact_type == "main_video":
+        if not ffmpeg_ok:
+            raise HTTPException(status_code=400, detail="FFmpeg video rendering is unavailable in the serverless environment.")
         key_points = [c.get("title", "") for c in s_data.get("concepts", [])]
         fname = f"video_{course.id[:8]}_sec_{section.section_number}_main.mp4"
         generate_lesson_video(course.title, section.title, s_data.get("narration_script", ""), key_points, fname, is_summary=False)
-        return {"status": "completed", "file_url": f"/api/v1/courses/media/{fname}"}
+        url = f"/api/v1/courses/media/{fname}"
+        _upsert_artifact("main_video", "completed", url=url)
+        return {"status": "completed", "file_url": url}
 
     elif artifact_type == "summary_video":
+        if not ffmpeg_ok:
+            raise HTTPException(status_code=400, detail="FFmpeg video rendering is unavailable in the serverless environment.")
         key_points = [c.get("title", "") for c in s_data.get("concepts", [])]
         fname = f"video_{course.id[:8]}_sec_{section.section_number}_summary.mp4"
         generate_lesson_video(course.title, f"Summary: {section.title}", s_data.get("summary", "Summary narration"), key_points[:3], fname, is_summary=True)
-        return {"status": "completed", "file_url": f"/api/v1/courses/media/{fname}"}
+        url = f"/api/v1/courses/media/{fname}"
+        _upsert_artifact("summary_video", "completed", url=url)
+        return {"status": "completed", "file_url": url}
 
     elif artifact_type == "quiz":
         questions = await generate_section_quiz(section.title, s_data)
@@ -144,6 +175,7 @@ async def regenerate_artifact(
                 video_timestamp_sec=q.get("video_timestamp_sec", 60)
             ))
         db.commit()
+        _upsert_artifact("quiz", "completed", content={"question_count": len(questions)})
         return {"status": "completed", "question_count": len(questions)}
 
     raise HTTPException(status_code=400, detail=f"Unsupported artifact type: {artifact_type}")

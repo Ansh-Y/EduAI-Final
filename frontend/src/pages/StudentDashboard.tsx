@@ -129,16 +129,24 @@ export const StudentDashboard: React.FC = () => {
                 {stats.weak_concepts.map((concept: string) => (
                   <button
                     key={concept}
-                    onClick={() => {
-                      setSelectedConcept(concept);
-                      // Use first enrollment section or fallback
+                    onClick={async () => {
+                      const detail = stats.weak_concept_details?.find((d: any) => d.concept === concept);
+                      if (detail?.section_id) {
+                        setActiveSectionId(detail.section_id);
+                        setSelectedConcept(concept);
+                        return;
+                      }
                       if (enrollments.length > 0) {
-                        api.getCourseDetail(enrollments[0].course_id).then(c => {
+                        try {
+                          const c = await api.getCourseDetail(enrollments[0].course_id);
                           if (c.sections && c.sections.length > 0) {
                             setActiveSectionId(c.sections[0].id);
                           }
-                        });
+                        } catch {
+                          // fallback handled by backend
+                        }
                       }
+                      setSelectedConcept(concept);
                     }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-academic-paper border border-amber-300 dark:border-amber-700 text-academic-ink text-xs font-semibold rounded shadow-academic-sm hover:border-academic-forest transition-colors"
                   >

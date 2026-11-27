@@ -60,3 +60,4 @@ storage/notes/
 *.pem
 .env
 !.env.example
+.vercel

@@ -12,6 +12,14 @@ from app.models.entities import GenerationJob
 # Initialize tables
 Base.metadata.create_all(bind=engine)
 
+# Auto-seed on Vercel or fresh empty DB
+if os.getenv("VERCEL"):
+    try:
+        from app.db.seed import seed_database
+        seed_database()
+    except Exception as e:
+        print(f"Auto-seed warning: {e}")
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     openapi_url=f"{settings.API_V1_STR}/openapi.json",

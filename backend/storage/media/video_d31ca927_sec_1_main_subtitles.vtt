@@ -1,0 +1,10 @@
+WEBVTT
+
+1
+00:00.000 --> 00:04.559
+Welcome to Distributed Systems. Today we analyze leader
+
+2
+00:04.559 --> 00:09.119
+election and log replication under network partition conditions.
+

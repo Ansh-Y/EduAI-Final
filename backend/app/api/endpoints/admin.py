@@ -220,11 +220,15 @@ def get_system_health(current_user: User = Depends(require_role(["admin"])), db:
     # 3. Active users
     active_users_count = db.query(User).filter(User.is_active == True).count()
 
+    is_vercel = bool(os.getenv("VERCEL"))
+    has_pg = bool(os.getenv("DATABASE_URL"))
+
     return {
         "api_status": "healthy",
         "database_connected": db_ok,
+        "database_mode": "postgresql" if has_pg else ("serverless_ephemeral_sqlite" if is_vercel else "local_sqlite"),
         "storage_consumed_mb": storage_mb,
         "active_users": active_users_count,
-        "background_queue_status": "operational",
-        "redis_status": "local_memory_fallback" if not os.getenv("REDIS_URL") else "connected"
+        "background_queue_status": "serverless_inline" if is_vercel else "async_background_worker",
+        "redis_status": "local_memory_fallback" if not os.getenv("REDIS_URL") else "configured"
     }
