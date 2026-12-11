@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { resolveApiUrl } from '../services/api';
 
 export type UserRole = 'admin' | 'hod' | 'teacher' | 'student';
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -72,6 +73,13 @@ export const useAuthStore = create<AuthState>((set, get) => {
     },
 
     logout: () => {
+      const currentToken = get().token;
+      if (currentToken) {
+        fetch(resolveApiUrl('/api/v1/auth/logout'), {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${currentToken}` },
+        }).catch(() => {});
+      }
       localStorage.removeItem('eduai_token');
       localStorage.removeItem('eduai_user');
       set({ user: null, token: null, isAuthenticated: false });

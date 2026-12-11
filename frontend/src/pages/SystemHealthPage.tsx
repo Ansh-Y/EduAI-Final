@@ -69,44 +69,44 @@ export const SystemHealthPage: React.FC = () => {
       </div>
 
       {/* Actual System Metrics Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs font-mono">
-        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs font-mono">
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm min-w-0">
           <div className="flex items-center justify-between text-academic-graphite mb-1">
             <span className="text-[10px] uppercase">API STATUS</span>
-            <Activity className="w-3.5 h-3.5 text-academic-forest" />
+            <Activity className="w-3.5 h-3.5 text-academic-forest shrink-0" />
           </div>
-          <p className="text-xl font-bold text-academic-forest uppercase">{health?.api_status}</p>
+          <p className="text-lg sm:text-xl font-bold text-academic-forest uppercase break-words">{health?.api_status}</p>
           <p className="text-[10px] text-academic-muted mt-1 font-sans">FastAPI v0.119 / Python 3.11</p>
         </div>
 
-        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm min-w-0">
           <div className="flex items-center justify-between text-academic-graphite mb-1">
             <span className="text-[10px] uppercase">DATABASE</span>
-            <Database className="w-3.5 h-3.5 text-academic-forest" />
+            <Database className="w-3.5 h-3.5 text-academic-forest shrink-0" />
           </div>
-          <p className="text-xl font-bold text-academic-forest">
+          <p className="text-lg sm:text-xl font-bold text-academic-forest break-words">
             {health?.database_connected ? 'CONNECTED' : 'OFFLINE'}
           </p>
-          <p className="text-[10px] text-academic-muted mt-1 font-sans">
+          <p className="text-[10px] text-academic-muted mt-1 font-sans break-all">
             Mode: {health?.database_mode || 'Relational Engine'}
           </p>
         </div>
 
-        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm min-w-0">
           <div className="flex items-center justify-between text-academic-graphite mb-1">
             <span className="text-[10px] uppercase">MEDIA STORAGE</span>
-            <HardDrive className="w-3.5 h-3.5 text-academic-ink" />
+            <HardDrive className="w-3.5 h-3.5 text-academic-ink shrink-0" />
           </div>
-          <p className="text-xl font-bold text-academic-ink">{health?.storage_consumed_mb || 0} MB</p>
+          <p className="text-lg sm:text-xl font-bold text-academic-ink break-words">{health?.storage_consumed_mb || 0} MB</p>
           <p className="text-[10px] text-academic-muted mt-1 font-sans">Storage Directory Active</p>
         </div>
 
-        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm min-w-0">
           <div className="flex items-center justify-between text-academic-graphite mb-1">
             <span className="text-[10px] uppercase">ACTIVE USERS</span>
-            <Zap className="w-3.5 h-3.5 text-academic-orange" />
+            <Zap className="w-3.5 h-3.5 text-academic-orange shrink-0" />
           </div>
-          <p className="text-xl font-bold text-academic-ink">{health?.active_users || 0}</p>
+          <p className="text-lg sm:text-xl font-bold text-academic-ink">{health?.active_users || 0}</p>
           <p className="text-[10px] text-academic-muted mt-1 font-sans">Enrolled active accounts</p>
         </div>
       </div>

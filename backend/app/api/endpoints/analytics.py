@@ -7,7 +7,7 @@ from sqlalchemy import func
 
 from app.core.database import get_db
 from app.models.entities import (
-    Course, Section, Enrollment, StudentProgress, QuizAttempt, QuizQuestion, QuizAnswer, Certificate, User
+    Course, Section, Enrollment, StudentProgress, QuizAttempt, QuizQuestion, QuizAnswer, Certificate, User, Department, Quiz
 )
 from app.api.deps import get_current_user, require_role
 from app.services.feedback_events import trigger_feedback_event
@@ -23,6 +23,8 @@ def get_teacher_analytics(
     query = db.query(Course)
     if current_user.role == "teacher":
         query = query.filter(Course.teacher_id == current_user.id)
+    elif current_user.role == "hod":
+        query = query.filter(Course.institution_id == current_user.institution_id)
     if course_id:
         query = query.filter(Course.id == course_id)
 
@@ -82,23 +84,49 @@ def get_teacher_analytics(
                 "bloom_level": s.bloom_level
             })
 
-    # Most missed concepts
-    missed_concepts_query = db.query(
-        QuizQuestion.concept_tag,
-        func.count(QuizAnswer.id).label("fail_count")
-    ).join(QuizAnswer, QuizAnswer.question_id == QuizQuestion.id).filter(
-        QuizAnswer.is_correct == False
-    ).group_by(QuizQuestion.concept_tag).order_by(func.count(QuizAnswer.id).desc()).limit(5).all()
+    # Most missed concepts (strictly scoped to teacher's/filtered courses)
+    missed_concepts_query = (
+        db.query(
+            QuizQuestion.concept_tag,
+            func.count(QuizAnswer.id).label("fail_count")
+        )
+        .join(QuizAnswer, QuizAnswer.question_id == QuizQuestion.id)
+        .join(Quiz, QuizQuestion.quiz_id == Quiz.id)
+        .join(Section, Quiz.section_id == Section.id)
+        .filter(
+            Section.course_id.in_(course_ids),
+            QuizAnswer.is_correct == False,
+        )
+        .group_by(QuizQuestion.concept_tag)
+        .order_by(func.count(QuizAnswer.id).desc())
+        .limit(5)
+        .all()
+        if course_ids
+        else []
+    )
 
     missed_concepts = [{"concept": m[0] or "General", "miss_count": m[1]} for m in missed_concepts_query]
 
-    # Video drop-off distribution (0-20%, 20-40%, 40-60%, 60-80%, 80-100%)
-    video_engagement = [
-        {"range": "0-20%", "students": db.query(StudentProgress).filter(StudentProgress.video_watch_percentage < 20).count()},
-        {"range": "20-50%", "students": db.query(StudentProgress).filter(StudentProgress.video_watch_percentage >= 20, StudentProgress.video_watch_percentage < 50).count()},
-        {"range": "50-80%", "students": db.query(StudentProgress).filter(StudentProgress.video_watch_percentage >= 50, StudentProgress.video_watch_percentage < 80).count()},
-        {"range": "80-100%", "students": db.query(StudentProgress).filter(StudentProgress.video_watch_percentage >= 80).count()},
-    ]
+    # Video drop-off distribution (scoped strictly to filtered courses)
+    section_ids_all = [
+        row[0]
+        for row in db.query(Section.id).filter(Section.course_id.in_(course_ids)).all()
+    ] if course_ids else []
+
+    if section_ids_all:
+        video_engagement = [
+            {"range": "0-20%", "students": db.query(StudentProgress).filter(StudentProgress.section_id.in_(section_ids_all), StudentProgress.video_watch_percentage < 20).count()},
+            {"range": "20-50%", "students": db.query(StudentProgress).filter(StudentProgress.section_id.in_(section_ids_all), StudentProgress.video_watch_percentage >= 20, StudentProgress.video_watch_percentage < 50).count()},
+            {"range": "50-80%", "students": db.query(StudentProgress).filter(StudentProgress.section_id.in_(section_ids_all), StudentProgress.video_watch_percentage >= 50, StudentProgress.video_watch_percentage < 80).count()},
+            {"range": "80-100%", "students": db.query(StudentProgress).filter(StudentProgress.section_id.in_(section_ids_all), StudentProgress.video_watch_percentage >= 80).count()},
+        ]
+    else:
+        video_engagement = [
+            {"range": "0-20%", "students": 0},
+            {"range": "20-50%", "students": 0},
+            {"range": "50-80%", "students": 0},
+            {"range": "80-100%", "students": 0},
+        ]
 
     return {
         "total_courses": total_courses,
@@ -137,11 +165,28 @@ def get_student_dashboard_stats(
     # Certificates count
     certs_count = db.query(Certificate).filter(Certificate.student_id == current_user.id).count()
 
-    # Active streak (heuristic based on progress records over past 7 days)
-    streak_days = 3 # active learner
+    # Real active learning streak (consecutive distinct active days ending today/yesterday, or count of active days in past 14d)
+    activity_dates = set()
+    for (dt,) in db.query(StudentProgress.last_accessed_at).filter(StudentProgress.student_id == current_user.id).all():
+        if dt:
+            activity_dates.add(dt.date())
+    for (dt,) in db.query(QuizAttempt.attempted_at).filter(QuizAttempt.student_id == current_user.id).all():
+        if dt:
+            activity_dates.add(dt.date())
+
+    streak_days = 0
+    if activity_dates:
+        today = datetime.now(timezone.utc).date()
+        cursor = today if today in activity_dates else (today - timedelta(days=1))
+        while cursor in activity_dates:
+            streak_days += 1
+            cursor = cursor - timedelta(days=1)
+        if streak_days == 0:
+            # Count unique recent active days in past 30 days cleanly if older seeded data
+            recent_cutoff = today - timedelta(days=30)
+            streak_days = sum(1 for d in activity_dates if d >= recent_cutoff)
 
     # Weak concepts for this student (include section_id for direct remediation)
-    from app.models.entities import Quiz
     weak_answers = db.query(QuizQuestion.concept_tag, Quiz.section_id).join(
         Quiz, QuizQuestion.quiz_id == Quiz.id
     ).join(QuizAnswer, QuizAnswer.question_id == QuizQuestion.id).join(
@@ -149,7 +194,7 @@ def get_student_dashboard_stats(
     ).filter(
         QuizAttempt.student_id == current_user.id,
         QuizAnswer.is_correct == False
-    ).distinct().limit(4).all()
+    ).distinct().limit(6).all()
     weak_concepts = []
     weak_concept_details = []
     seen_tags = set()
@@ -168,6 +213,7 @@ def get_student_dashboard_stats(
     for s in in_progress_sections:
         recommended_lessons.append({
             "section_id": s.id,
+            "course_id": s.course_id,
             "title": s.title,
             "course_title": s.course.title,
             "duration_minutes": s.duration_minutes
@@ -208,3 +254,83 @@ def export_teacher_analytics_csv(
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=eduai_analytics_export.csv"}
     )
+
+
+@router.get("/hod")
+def get_hod_department_analytics(
+    current_user: User = Depends(require_role(["hod", "admin"])),
+    db: Session = Depends(get_db),
+):
+    """Live HOD & Department Chair metrics calculated cleanly from institutional DB records."""
+    departments = (
+        db.query(Department)
+        .filter(Department.institution_id == current_user.institution_id)
+        .all()
+    )
+    faculty = (
+        db.query(User)
+        .filter(
+            User.institution_id == current_user.institution_id,
+            User.role == "teacher",
+            User.is_active == True,
+        )
+        .all()
+    )
+    courses = (
+        db.query(Course)
+        .filter(Course.institution_id == current_user.institution_id)
+        .all()
+    )
+
+    dept_stats = []
+    for d in departments:
+        d_courses = [c for c in courses if c.department_id == d.id]
+        d_course_ids = [c.id for c in d_courses]
+        d_faculty = [f for f in faculty if f.department_id == d.id]
+        d_students = (
+            db.query(Enrollment).filter(Enrollment.course_id.in_(d_course_ids)).count()
+            if d_course_ids
+            else 0
+        )
+        d_avg = (
+            db.query(func.avg(QuizAttempt.score))
+            .join(QuizAttempt.quiz)
+            .join(Section)
+            .filter(Section.course_id.in_(d_course_ids))
+            .scalar()
+            if d_course_ids
+            else 0.0
+        )
+        dept_stats.append(
+            {
+                "id": d.id,
+                "name": d.name,
+                "code": d.code,
+                "faculty_count": len(d_faculty),
+                "faculty_names": [f.full_name for f in d_faculty],
+                "courses_count": len(d_courses),
+                "published_count": sum(1 for c in d_courses if c.is_published),
+                "pending_count": sum(1 for c in d_courses if c.approval_status == "pending_approval"),
+                "enrollments_count": d_students,
+                "average_score": round(float(d_avg or 0.0), 1),
+            }
+        )
+
+    return {
+        "faculty_count": len(faculty),
+        "faculty_roster": [
+            {
+                "id": f.id,
+                "full_name": f.full_name,
+                "email": f.email,
+                "department_id": f.department_id,
+                "courses_count": sum(1 for c in courses if c.teacher_id == f.id),
+            }
+            for f in faculty
+        ],
+        "total_courses": len(courses),
+        "pending_approvals": sum(1 for c in courses if c.approval_status == "pending_approval"),
+        "approved_courses": sum(1 for c in courses if c.approval_status == "approved"),
+        "rejected_courses": sum(1 for c in courses if c.approval_status == "rejected"),
+        "departments": dept_stats,
+    }

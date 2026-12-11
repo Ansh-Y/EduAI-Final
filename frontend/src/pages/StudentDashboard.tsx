@@ -17,7 +17,9 @@ import { AdaptiveRemediationModal } from '../components/common/AdaptiveRemediati
 export const StudentDashboard: React.FC = () => {
   const [stats, setStats] = useState<any>(null);
   const [enrollments, setEnrollments] = useState<any[]>([]);
+  const [publishedCourses, setPublishedCourses] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [enrollingId, setEnrollingId] = useState<string | null>(null);
   const [selectedConcept, setSelectedConcept] = useState<string | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
 
@@ -25,12 +27,14 @@ export const StudentDashboard: React.FC = () => {
 
   const loadData = async () => {
     try {
-      const [statsData, enrollData] = await Promise.all([
+      const [statsData, enrollData, catalogData] = await Promise.all([
         api.getStudentDashboardStats(),
         api.getMyEnrollments(),
+        api.getCourses(true).catch(() => []),
       ]);
       setStats(statsData);
-      setEnrollments(enrollData);
+      setEnrollments(enrollData || []);
+      setPublishedCourses(catalogData || []);
     } catch (e) {
       console.error('Failed to load dashboard data', e);
     } finally {
@@ -40,7 +44,27 @@ export const StudentDashboard: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    const onFocus = () => loadData();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, []);
+
+  const handleOpenOrEnrollCourse = async (courseId: string, alreadyEnrolled: boolean) => {
+    if (alreadyEnrolled) {
+      navigate(`/courses/${courseId}`);
+      return;
+    }
+    setEnrollingId(courseId);
+    try {
+      await api.enrollCourse(courseId);
+      navigate(`/courses/${courseId}`);
+    } catch (e) {
+      console.error(e);
+      navigate(`/courses/${courseId}`);
+    } finally {
+      setEnrollingId(null);
+    }
+  };
 
   if (loading) {
     return (
@@ -241,11 +265,109 @@ export const StudentDashboard: React.FC = () => {
         )}
       </div>
 
+      {/* Newly Published & Available University Courses (visible immediately without re-login) */}
+      {(() => {
+        const enrolledSet = new Set(enrollments.map((e) => e.course_id));
+        const availableToStart = publishedCourses.filter((c) => !enrolledSet.has(c.id));
+        if (availableToStart.length === 0) return null;
+        return (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-editorial text-xl font-bold text-academic-ink">
+                  Available Published Courses
+                </h3>
+                <p className="text-xs text-academic-graphite mt-0.5">
+                  Newly published courses ready to start immediately across your department.
+                </p>
+              </div>
+              <span className="text-xs text-academic-forest font-mono font-semibold">
+                {availableToStart.length} New Available
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {availableToStart.map((course) => (
+                <div
+                  key={course.id}
+                  className="p-5 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm hover:border-academic-forest transition-all flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-[10px] font-mono uppercase px-2 py-0.5 bg-academic-ivory border border-academic-borderSubtle rounded text-academic-forest font-semibold">
+                        {course.academic_level || 'Undergraduate'}
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-semibold">
+                        Published Live
+                      </span>
+                    </div>
+                    <h4 className="font-editorial text-lg font-bold text-academic-ink line-clamp-1">
+                      {course.title}
+                    </h4>
+                    <p className="text-xs text-academic-graphite mt-1 line-clamp-2 leading-relaxed">
+                      {course.description}
+                    </p>
+                    <p className="text-[11px] text-academic-muted mt-2">
+                      Faculty: <span className="text-academic-ink font-medium">{course.teacher_name}</span> • {course.sections_count || 0} Chapters
+                    </p>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-academic-borderSubtle flex justify-end">
+                    <button
+                      onClick={() => handleOpenOrEnrollCourse(course.id, false)}
+                      disabled={enrollingId === course.id}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded shadow-academic-sm transition-all disabled:opacity-50"
+                    >
+                      <span>{enrollingId === course.id ? 'Enrolling...' : 'Enroll & Start Course'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Continue Learning / Recommended Modules from Backend Analytics */}
+      {stats?.recommended_lessons && stats.recommended_lessons.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="font-editorial text-xl font-bold text-academic-ink">
+            Continue Learning &amp; Recommended Lessons
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {stats.recommended_lessons.slice(0, 3).map((lsn: any) => (
+              <button
+                key={lsn.section_id}
+                onClick={() =>
+                  lsn.course_id
+                    ? navigate(`/courses/${lsn.course_id}/sections/${lsn.section_id}`)
+                    : navigate('/courses')
+                }
+                className="text-left p-4 bg-academic-paper border border-academic-border hover:border-academic-forest rounded-lg shadow-academic-sm transition-all flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <span className="text-[10px] font-mono text-academic-forest uppercase font-semibold block truncate">
+                    {lsn.course_title}
+                  </span>
+                  <p className="text-sm font-semibold text-academic-ink truncate mt-0.5">{lsn.title}</p>
+                  <span className="text-[10px] font-mono text-academic-muted flex items-center gap-1 mt-1">
+                    <Clock className="w-3 h-3" /> ~{lsn.duration_minutes || 20} mins
+                  </span>
+                </div>
+                <ArrowRight className="w-4 h-4 text-academic-forest shrink-0" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Adaptive Modal if user clicked remediation */}
       {selectedConcept && (
         <AdaptiveRemediationModal
           conceptTag={selectedConcept}
           sectionId={activeSectionId || ''}
+          onCompleted={loadData}
           onClose={() => {
             setSelectedConcept(null);
             loadData();

@@ -1,36 +1,75 @@
 import os
 import asyncio
+import logging
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
-from app.core.database import Base, engine, SessionLocal
+from app.core.database import engine, ensure_schema_migrations, SessionLocal
 from app.api.api import api_router
-from app.models.entities import GenerationJob
+from app.models.entities import GenerationJob, Institution
 
-# Initialize tables
-Base.metadata.create_all(bind=engine)
+logger = logging.getLogger(__name__)
 
-# Auto-seed on Vercel or fresh empty DB
-if os.getenv("VERCEL"):
+# Initialize tables and apply non-destructive additive migrations cleanly
+ensure_schema_migrations(engine)
+
+
+def _bootstrap_initial_data() -> None:
+    """Seed baseline institution, departments, demo accounts & rich courses automatically on fresh DB."""
+    db = SessionLocal()
     try:
+        has_inst = db.query(Institution).first() is not None
+    finally:
+        db.close()
+
+    if not has_inst or os.getenv("VERCEL"):
+        try:
+            from app.db.seed import seed_database
+            seed_database(generate_videos=False)
+        except Exception as exc:
+            logger.warning("Auto-seed warning: %s", exc)
+
+
+async def _hydrate_cloud_videos_in_background() -> None:
+    """When running in cloud (Render / PostgreSQL + S3), pre-render & upload seeded videos non-blockingly."""
+    try:
+        from app.services.video_generator import is_ffmpeg_available
         from app.db.seed import seed_database
-        seed_database()
-    except Exception as e:
-        print(f"Auto-seed warning: {e}")
+        if is_ffmpeg_available() and (os.getenv("RENDER") or not settings.DATABASE_URL.startswith("sqlite")):
+            await asyncio.to_thread(seed_database, True)
+    except Exception as exc:
+        logger.warning("Background cloud media hydration warning: %s", exc)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    _bootstrap_initial_data()
+    bg_task = None
+    if os.getenv("RENDER") or os.getenv("AUTO_HYDRATE_VIDEOS", "false").lower() == "true":
+        bg_task = asyncio.create_task(_hydrate_cloud_videos_in_background())
+    yield
+    if bg_task and not bg_task.done():
+        bg_task.cancel()
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
+    debug=settings.DEBUG,
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
     docs_url=f"{settings.API_V1_STR}/docs",
-    redoc_url=f"{settings.API_V1_STR}/redoc"
+    redoc_url=f"{settings.API_V1_STR}/redoc",
+    lifespan=lifespan,
 )
 
-# CORS configuration
+# CORS configuration (supports explicit CORS_ORIGINS / FRONTEND_URL plus optional preview regex)
+cors_regex = os.getenv("CORS_ORIGIN_REGEX") or None
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.BACKEND_CORS_ORIGINS,
+    allow_origin_regex=cors_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

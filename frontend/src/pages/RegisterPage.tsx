@@ -1,23 +1,25 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { useAuthStore, UserRole } from '../store/authStore';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
-import { ArrowRight } from 'lucide-react';
+import { useAuthStore } from '../store/authStore';
 
 export const RegisterPage: React.FC = () => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<UserRole>('student');
   const [instCode, setInstCode] = useState('DEMO-UNIV');
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
-  const { setAuth } = useAuthStore();
   const navigate = useNavigate();
+  const { setAuth } = useAuthStore();
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -25,14 +27,11 @@ export const RegisterPage: React.FC = () => {
         full_name: fullName,
         email,
         password,
-        role,
-        institution_code: instCode
+        role: 'student',
+        institution_code: instCode,
       });
       setAuth(res.user, res.access_token);
-      if (res.user.role === 'admin') navigate('/admin/dashboard');
-      else if (res.user.role === 'hod') navigate('/hod/dashboard');
-      else if (res.user.role === 'teacher') navigate('/teacher/dashboard');
-      else navigate('/dashboard');
+      navigate('/dashboard');
     } catch (err: any) {
       setError(err.message || 'Registration failed');
     } finally {
@@ -44,7 +43,7 @@ export const RegisterPage: React.FC = () => {
     <div className="min-h-screen bg-academic-ivory flex flex-col justify-center py-12 sm:px-6 lg:px-8 transition-colors">
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
         <h2 className="font-editorial text-3xl font-bold tracking-tight text-academic-ink">
-          University Registration
+          Student Registration
         </h2>
         <p className="mt-2 text-sm text-academic-graphite font-serif italic">
           Enroll into EduAI Academic Registry
@@ -62,7 +61,7 @@ export const RegisterPage: React.FC = () => {
           <form className="space-y-4" onSubmit={handleRegister}>
             <div>
               <label className="block text-xs font-semibold text-academic-ink uppercase font-mono tracking-wider">
-                Full Name & Academic Title
+                Full Name
               </label>
               <input
                 type="text"
@@ -70,7 +69,7 @@ export const RegisterPage: React.FC = () => {
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 className="mt-1 block w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded-md text-academic-ink text-sm focus:outline-none focus:ring-1 focus:ring-academic-forest"
-                placeholder="Dr. Katherine Johnson"
+                placeholder="Aarav Deshmukh"
               />
             </div>
 
@@ -84,17 +83,18 @@ export const RegisterPage: React.FC = () => {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="mt-1 block w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded-md text-academic-ink text-sm focus:outline-none focus:ring-1 focus:ring-academic-forest"
-                placeholder="kjohnson@eduai.edu"
+                placeholder="student@eduai.edu"
               />
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-academic-ink uppercase font-mono tracking-wider">
-                Password
+                Password (min 6 characters)
               </label>
               <input
                 type="password"
                 required
+                minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="mt-1 block w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded-md text-academic-ink text-sm focus:outline-none focus:ring-1 focus:ring-academic-forest"
@@ -102,50 +102,35 @@ export const RegisterPage: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-academic-ink uppercase font-mono tracking-wider">
-                  Role
-                </label>
-                <select
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as UserRole)}
-                  className="mt-1 block w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded-md text-academic-ink text-sm focus:outline-none focus:ring-1 focus:ring-academic-forest"
-                >
-                  <option value="student">Student</option>
-                  <option value="teacher">Teacher / Faculty</option>
-                  <option value="hod">Department Head</option>
-                  <option value="admin">University Admin</option>
-                </select>
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-academic-ink uppercase font-mono tracking-wider">
+                Institution Code
+              </label>
+              <input
+                type="text"
+                required
+                value={instCode}
+                onChange={(e) => setInstCode(e.target.value)}
+                className="mt-1 block w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded-md text-academic-ink text-sm focus:outline-none focus:ring-1 focus:ring-academic-forest"
+              />
+            </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-academic-ink uppercase font-mono tracking-wider">
-                  Institution Code
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={instCode}
-                  onChange={(e) => setInstCode(e.target.value)}
-                  className="mt-1 block w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded-md text-academic-ink text-sm font-mono focus:outline-none focus:ring-1 focus:ring-academic-forest"
-                />
-              </div>
+            <div className="p-2.5 rounded bg-academic-ivory border border-academic-borderSubtle text-[11px] text-academic-graphite">
+              Public self-registration creates a <strong>Student</strong> account. Faculty, HOD, and Administrator accounts are provisioned via University Admin User Management.
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full mt-4 flex justify-center items-center gap-2 py-2.5 px-4 border border-transparent rounded-md shadow-academic-sm text-sm font-medium text-white bg-academic-forest hover:bg-academic-forestHover focus:outline-none transition-all disabled:opacity-50"
+              className="w-full py-2.5 px-4 bg-academic-forest hover:bg-academic-forestHover text-white font-medium text-sm rounded-md transition-colors disabled:opacity-50"
             >
-              {loading ? 'Creating Credentials...' : 'Register Profile'}
-              <ArrowRight className="w-4 h-4" />
+              {loading ? 'Creating Student Account...' : 'Create Student Account'}
             </button>
           </form>
 
-          <div className="mt-6 text-center text-xs text-academic-graphite">
+          <div className="mt-5 text-center text-xs text-academic-graphite">
             Already registered?{' '}
-            <Link to="/login" className="text-academic-forest hover:underline font-medium">
+            <Link to="/login" className="text-academic-forest font-semibold hover:underline">
               Sign In
             </Link>
           </div>

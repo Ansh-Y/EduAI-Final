@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: eduai-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: AI_PROVIDER
+        value: auto
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: FRONTEND_URL
+        value: https://eduai-final.vercel.app
+      - key: CORS_ORIGINS
+        value: https://eduai-final.vercel.app
+      - key: CORS_ORIGIN_REGEX
+        value: https://eduai-final.*\.vercel\.app
+      - key: ALLOW_DEMO_AUTOLOGIN
+        value: "true"
+      - key: DEBUG
+        value: "false"
+      - key: S3_BUCKET_NAME
+        value: eduai-storage
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_ENDPOINT_URL_S3
+        sync: false
+      - key: AWS_REGION
+        value: ap-southeast-1

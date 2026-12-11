@@ -26,11 +26,12 @@ export const StudentCourseView: React.FC = () => {
   const loadData = async () => {
     if (!courseId) return;
     try {
-      const [courseData, progressData] = await Promise.all([
-        api.getCourseDetail(courseId),
-        api.getStudentCourseProgress(courseId)
-      ]);
+      const courseData = await api.getCourseDetail(courseId);
       setCourse(courseData);
+      if (courseData?.is_published) {
+        await api.enrollCourse(courseId).catch(() => {});
+      }
+      const progressData = await api.getStudentCourseProgress(courseId);
       setProgress(progressData);
     } catch (e) {
       console.error(e);
@@ -88,7 +89,7 @@ export const StudentCourseView: React.FC = () => {
         <div className="flex items-center gap-2">
           <Lock className="w-4 h-4 text-academic-orange" />
           <span className="text-academic-graphite">
-            <strong className="text-academic-ink">Academic Progression Rules:</strong> You must watch ≥ 80% of each lecture video and pass the section assessment (≥ 70%) to unlock the subsequent module.
+            <strong className="text-academic-ink">Academic Progression Rules:</strong> Complete at least 80% of each chapter lecture and pass the section assessment to unlock subsequent modules.
           </span>
         </div>
       </div>
@@ -101,7 +102,7 @@ export const StudentCourseView: React.FC = () => {
 
         <div className="space-y-3">
           {course.sections?.map((sec: any) => {
-            const secProg = progress?.sections?.[sec.id];
+            const secProg = progress?.[sec.id] || progress?.sections?.[sec.id];
             const isUnlocked = secProg?.is_unlocked ?? (sec.section_number === 1);
             const isVideoDone = secProg?.is_video_completed ?? false;
             const isQuizPassed = secProg?.is_quiz_passed ?? false;
@@ -125,9 +126,14 @@ export const StudentCourseView: React.FC = () => {
                     </div>
 
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {sec.module_title && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 bg-academic-ivory border border-academic-border rounded text-academic-forest font-semibold">
+                            {sec.module_title}
+                          </span>
+                        )}
                         <span className="text-[10px] font-mono text-academic-muted uppercase">
-                          Bloom's: {sec.bloom_level} • Exam Weight: {sec.exam_importance}/10
+                          Bloom&apos;s: {sec.bloom_level} • Exam Weight: {sec.exam_importance}/10 {sec.word_count ? `• ${sec.word_count} words` : ''}
                         </span>
                       </div>
                       <h4 className="font-editorial text-lg font-bold text-academic-ink mt-0.5">

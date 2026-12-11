@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
+import { api } from '../../services/api';
 import {
   LayoutDashboard,
   BookOpen,
@@ -16,9 +17,38 @@ import {
   Compass,
 } from 'lucide-react';
 
-export const Sidebar: React.FC = () => {
+interface SidebarProps {
+  mobileOpen?: boolean;
+  onClose?: () => void;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onClose }) => {
   const { user } = useAuthStore();
   const role = user?.role || 'student';
+  const [institution, setInstitution] = useState<{ name: string; code: string }>({
+    name: 'Demo University',
+    code: 'DEMO-UNIV',
+  });
+
+  useEffect(() => {
+    api
+      .getBranding()
+      .then((res) => {
+        if (res?.name) {
+          setInstitution({ name: res.name, code: res.code || 'DEMO-UNIV' });
+        }
+      })
+      .catch(() => {});
+
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.name) {
+        setInstitution({ name: detail.name, code: detail.code || 'DEMO-UNIV' });
+      }
+    };
+    window.addEventListener('eduai-institution-updated', onUpdated);
+    return () => window.removeEventListener('eduai-institution-updated', onUpdated);
+  }, []);
 
   const navClass = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-3 px-3 py-2 rounded-md text-xs font-medium transition-all ${
@@ -28,7 +58,16 @@ export const Sidebar: React.FC = () => {
     }`;
 
   return (
-    <aside className="w-64 border-r border-academic-border bg-academic-paper min-h-[calc(100vh-4rem)] p-4 flex flex-col justify-between shrink-0">
+    <aside
+      onClick={(e) => {
+        if (mobileOpen && (e.target as HTMLElement).closest('a') && onClose) {
+          onClose();
+        }
+      }}
+      className={`fixed md:static inset-y-0 left-0 top-16 md:top-0 z-50 md:z-auto w-64 border-r border-academic-border bg-academic-paper min-h-[calc(100vh-4rem)] p-4 flex flex-col justify-between shrink-0 transition-transform duration-200 overflow-y-auto ${
+        mobileOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full md:translate-x-0'
+      }`}
+    >
       <div className="space-y-6">
         {/* Navigation Group based on Role */}
         {role === 'student' && (
@@ -159,8 +198,8 @@ export const Sidebar: React.FC = () => {
           <span>INSTITUTION</span>
           <span className="text-academic-forest text-[10px]">ACTIVE</span>
         </div>
-        <p className="truncate font-semibold text-academic-ink">EduAI University of Tech</p>
-        <p className="text-[10px] text-academic-muted mt-0.5">Code: DEMO-UNIV</p>
+        <p className="truncate font-semibold text-academic-ink">{institution.name}</p>
+        <p className="text-[10px] text-academic-muted mt-0.5">Code: {institution.code}</p>
       </div>
     </aside>
   );

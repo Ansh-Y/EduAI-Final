@@ -4,7 +4,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import decode_token, get_password_hash
-from app.models.entities import User, Institution
+from app.models.entities import User, Institution, RevokedToken
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
@@ -21,6 +21,12 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user_id: str = payload.get("sub")
     if user_id is None:
         raise credentials_exception
+
+    jti = payload.get("jti")
+    if jti:
+        revoked = db.query(RevokedToken).filter(RevokedToken.token_jti == jti).first()
+        if revoked:
+            raise credentials_exception
 
     user = db.query(User).filter(User.id == user_id).first()
 
@@ -48,7 +54,11 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         db.refresh(user)
 
     if user is None or not user.is_active:
-        raise HTTPException(status_code=400, detail="Inactive or non-existent user")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Inactive or non-existent user",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return user
 
 def require_role(allowed_roles: list):

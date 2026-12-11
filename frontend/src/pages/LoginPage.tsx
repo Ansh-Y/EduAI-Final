@@ -1,17 +1,39 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
 import { api } from '../services/api';
-import { GraduationCap, Shield, BookOpen, Layers, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { GraduationCap, Shield, BookOpen, Layers, ArrowRight } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
-  const [email, setEmail] = useState('student1@eduai.edu');
-  const [password, setPassword] = useState('student123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [demoEnabled, setDemoEnabled] = useState(false);
+  const [institutionName, setInstitutionName] = useState('Demo University');
 
   const { setAuth } = useAuthStore();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    api
+      .demoStatus()
+      .then((res) => setDemoEnabled(Boolean(res?.allow_demo_autologin)))
+      .catch(() => setDemoEnabled(false));
+    api
+      .getBranding()
+      .then((res) => {
+        if (res?.name) setInstitutionName(res.name);
+      })
+      .catch(() => {});
+  }, []);
+
+  const routeForRole = (role: string) => {
+    if (role === 'admin') return '/admin/dashboard';
+    if (role === 'hod') return '/hod/dashboard';
+    if (role === 'teacher') return '/teacher/dashboard';
+    return '/dashboard';
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -20,10 +42,7 @@ export const LoginPage: React.FC = () => {
     try {
       const res = await api.login({ email, password });
       setAuth(res.user, res.access_token);
-      if (res.user.role === 'admin') navigate('/admin/dashboard');
-      else if (res.user.role === 'hod') navigate('/hod/dashboard');
-      else if (res.user.role === 'teacher') navigate('/teacher/dashboard');
-      else navigate('/dashboard');
+      navigate(routeForRole(res.user.role));
     } catch (err: any) {
       setError(err.message || 'Authentication failed. Please verify credentials.');
     } finally {
@@ -31,9 +50,18 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  const handleQuickLogin = (demoEmail: string, demoPass: string) => {
-    setEmail(demoEmail);
-    setPassword(demoPass);
+  const handleDemoLogin = async (role: 'student' | 'teacher' | 'hod' | 'admin') => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.demoLogin(role);
+      setAuth(res.user, res.access_token);
+      navigate(routeForRole(res.user.role));
+    } catch (err: any) {
+      setError(err.message || 'Demo login unavailable.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -45,8 +73,11 @@ export const LoginPage: React.FC = () => {
         <h2 className="font-editorial text-3xl font-bold tracking-tight text-academic-ink">
           EduAI University
         </h2>
+        <p className="mt-1 text-xs font-mono uppercase tracking-widest text-academic-forest font-semibold">
+          {institutionName}
+        </p>
         <p className="mt-2 text-sm text-academic-graphite font-serif italic">
-          Automated Curricular Excellence & Adaptive Learning Platform
+          Automated Curricular Excellence &amp; Adaptive Learning Platform
         </p>
       </div>
 
@@ -97,50 +128,55 @@ export const LoginPage: React.FC = () => {
             </button>
           </form>
 
-          {/* Quick Demo Role Logins */}
-          <div className="mt-6 pt-6 border-t border-academic-borderSubtle">
-            <p className="text-[11px] font-mono uppercase tracking-widest text-academic-graphite text-center mb-3">
-              One-Click Evaluator Roles
-            </p>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('student1@eduai.edu', 'student123')}
-                className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
-              >
-                <GraduationCap className="w-3.5 h-3.5 text-academic-forest shrink-0" />
-                <span className="truncate">Student Scholar</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('teacher.alan@eduai.edu', 'teacher123')}
-                className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-academic-forest shrink-0" />
-                <span className="truncate">Faculty Alan</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('hod.cs@eduai.edu', 'hod123')}
-                className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
-              >
-                <Layers className="w-3.5 h-3.5 text-academic-orange shrink-0" />
-                <span className="truncate">HOD Sterling</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickLogin('admin@eduai.edu', 'admin123')}
-                className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
-              >
-                <Shield className="w-3.5 h-3.5 text-academic-forest shrink-0" />
-                <span className="truncate">Dean Vance (Admin)</span>
-              </button>
+          {demoEnabled && (
+            <div className="mt-6 pt-6 border-t border-academic-borderSubtle">
+              <p className="text-[11px] font-mono uppercase tracking-widest text-academic-graphite text-center mb-3">
+                One-Click Evaluator Roles
+              </p>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin('student')}
+                  className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
+                >
+                  <GraduationCap className="w-3.5 h-3.5 text-academic-forest shrink-0" />
+                  <span className="truncate">Student Scholar</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin('teacher')}
+                  className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-academic-forest shrink-0" />
+                  <span className="truncate">Faculty Alan</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin('hod')}
+                  className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
+                >
+                  <Layers className="w-3.5 h-3.5 text-academic-orange shrink-0" />
+                  <span className="truncate">HOD Sterling</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin('admin')}
+                  className="flex items-center gap-1.5 p-2 bg-academic-ivory hover:bg-academic-sage/50 border border-academic-border rounded text-left transition-colors"
+                >
+                  <Shield className="w-3.5 h-3.5 text-academic-forest shrink-0" />
+                  <span className="truncate">Dean Vance (Admin)</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="mt-6 text-center text-xs text-academic-graphite flex items-center justify-between">
             <Link to="/register" className="text-academic-forest hover:underline font-medium">
-              Create New Account
+              Create Student Account
             </Link>
             <Link to="/verify-certificate/demo" className="text-academic-graphite hover:underline">
               Verify Certificate

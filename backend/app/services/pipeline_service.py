@@ -1,322 +1,528 @@
-import os
 import asyncio
 import logging
-from typing import Dict, Any, List
+import os
+from typing import Any, Dict, List, Optional
+
 from sqlalchemy.orm import Session
-from app.core.database import SessionLocal
-from app.models.entities import Course, Section, GenerationJob, GeneratedArtifact, Quiz, QuizQuestion
-from app.ai.course_generator import generate_course_curriculum
+
+from app.ai.course_generator import (
+    compute_chapter_word_count,
+    generate_course_outline,
+    generate_detailed_chapter,
+)
 from app.ai.quiz_generator import generate_section_quiz
-from app.services.pdf_generator import generate_notes_pdf
+from app.core.database import SessionLocal
+from app.models.entities import (
+    Course,
+    GeneratedArtifact,
+    GenerationJob,
+    Quiz,
+    QuizQuestion,
+    Section,
+)
 from app.services.docx_generator import generate_notes_docx
-from app.services.video_generator import generate_lesson_video
+from app.services.pdf_generator import generate_notes_pdf
+from app.services.video_generator import generate_lesson_video, is_ffmpeg_available
 
 logger = logging.getLogger(__name__)
 
-async def run_course_generation_pipeline(job_id: str, course_id: str, prompt: str, number_of_sections: int):
-    """
-    Asynchronous background pipeline executing the full 6-artifact generation process.
-    Tracks state in DB and handles resilient generation of scripts, video, notes, and quizzes.
-    """
+
+def _upsert_artifact(
+    db: Session,
+    section_id: str,
+    artifact_type: str,
+    status: str,
+    content_json: Optional[Dict[str, Any]] = None,
+    file_url: Optional[str] = None,
+    error_message: Optional[str] = None,
+) -> GeneratedArtifact:
+    art = (
+        db.query(GeneratedArtifact)
+        .filter(
+            GeneratedArtifact.section_id == section_id,
+            GeneratedArtifact.artifact_type == artifact_type,
+        )
+        .first()
+    )
+    if not art:
+        art = GeneratedArtifact(section_id=section_id, artifact_type=artifact_type)
+        db.add(art)
+    art.status = status
+    if content_json is not None:
+        art.content_json = content_json
+    if file_url is not None:
+        art.file_url = file_url
+    art.error_message = error_message
+    db.commit()
+    return art
+
+
+def _build_course_meta(course: Course, prompt_override: Optional[str] = None) -> Dict[str, Any]:
+    objectives: List[str] = []
+    if course.pedagogical_objectives:
+        objectives = [ln.strip() for ln in course.pedagogical_objectives.splitlines() if ln.strip()]
+    return {
+        "title": course.title,
+        "prompt": prompt_override or course.description or course.title,
+        "subject_domain": course.subject_domain or "Computer Science & Engineering",
+        "target_audience": course.target_audience or "University Students",
+        "academic_level": course.academic_level or "Undergraduate",
+        "semester_or_year": course.semester_or_year or "Semester 1",
+        "course_duration_hours": course.duration_hours or 6.0,
+        "preferred_teaching_style": course.teaching_style or "Rigorous & Practical",
+        "learning_objectives": objectives,
+        "topics_list": course.topics_list_json or [],
+        "difficulty_preference": course.difficulty_preference or "Intermediate",
+        "assessment_preferences": course.assessment_preferences or "",
+        "additional_instructions": course.additional_instructions or "",
+    }
+
+
+def _extract_course_materials_text(course: Course, max_chars: int = 4000) -> str:
+    chunks: List[str] = []
+    for m in course.materials:
+        if m.extracted_text:
+            chunks.append(m.extracted_text[:2000])
+    return "\n\n".join(chunks)[:max_chars]
+
+
+async def build_section_artifacts(
+    db: Session,
+    course: Course,
+    section: Section,
+    s_data: Dict[str, Any],
+    job: Optional[GenerationJob] = None,
+    base_progress: int = 20,
+) -> Dict[str, Any]:
+    """Build all 6 educational artifacts for one chapter cleanly and resiliently."""
+    warnings: List[str] = []
+    inst_name = (course.institution.name if course.institution else None) or "Demo University"
+    subj_domain = course.subject_domain or ""
+    key_points = [
+        c.get("title", "")
+        for c in (s_data.get("concepts") or [])
+        if isinstance(c, dict) and c.get("title")
+    ] or [section.title]
+
+    # 1. Script artifact
+    section.module_title = s_data.get("module_title") or section.module_title
+    section.word_count = int(s_data.get("word_count") or compute_chapter_word_count(s_data))
+    section.bloom_level = s_data.get("bloom_level") or section.bloom_level
+    section.exam_importance = int(s_data.get("exam_importance") or section.exam_importance or 8)
+    section.generation_status = "completed"
+    section.generation_error = None
+    _upsert_artifact(db, section.id, "script", "completed", content_json=s_data)
+
+    # 2. Notes PDF
+    if job:
+        job.current_task = f"Generating Chapter {section.section_number} Study Notes (PDF & DOCX)"
+        job.progress_percent = max(job.progress_percent or 0, min(95, base_progress + 20))
+        db.commit()
+
+    pdf_file = f"notes_{course.id[:8]}_sec_{section.section_number}.pdf"
+    try:
+        await asyncio.to_thread(
+            generate_notes_pdf,
+            course.title,
+            section.title,
+            s_data,
+            pdf_file,
+            inst_name,
+            subj_domain,
+        )
+        _upsert_artifact(
+            db,
+            section.id,
+            "notes_pdf",
+            "completed",
+            content_json={"word_count": section.word_count, "filename": pdf_file, "institution_name": inst_name},
+            file_url=f"/api/v1/courses/notes/{pdf_file}",
+        )
+    except Exception as exc:
+        logger.error("PDF generation failed for section %s: %s", section.id, exc)
+        warnings.append(f"PDF: {exc}")
+        _upsert_artifact(db, section.id, "notes_pdf", "failed", error_message=str(exc))
+
+    # 3. Notes DOCX
+    docx_file = f"notes_{course.id[:8]}_sec_{section.section_number}.docx"
+    try:
+        await asyncio.to_thread(
+            generate_notes_docx,
+            course.title,
+            section.title,
+            s_data,
+            docx_file,
+            inst_name,
+            subj_domain,
+        )
+        _upsert_artifact(
+            db,
+            section.id,
+            "notes_docx",
+            "completed",
+            content_json={"word_count": section.word_count, "filename": docx_file, "institution_name": inst_name},
+            file_url=f"/api/v1/courses/notes/{docx_file}",
+        )
+    except Exception as exc:
+        logger.error("DOCX generation failed for section %s: %s", section.id, exc)
+        warnings.append(f"DOCX: {exc}")
+        _upsert_artifact(db, section.id, "notes_docx", "failed", error_message=str(exc))
+
+    # 4. Quiz Generation
+    if job:
+        job.current_task = f"Generating Chapter {section.section_number} Assessment Quiz"
+        job.progress_percent = max(job.progress_percent or 0, min(95, base_progress + 32))
+        db.commit()
+
+    try:
+        quiz_questions = await generate_section_quiz(
+            section.title,
+            s_data,
+            difficulty_preference=course.difficulty_preference or "Intermediate",
+        )
+        quiz = db.query(Quiz).filter(Quiz.section_id == section.id).first()
+        if not quiz:
+            quiz = Quiz(
+                section_id=section.id,
+                title=f"{section.title} Assessment",
+                pass_percentage=60,
+                time_limit_minutes=15,
+            )
+            db.add(quiz)
+            db.commit()
+            db.refresh(quiz)
+        else:
+            quiz.title = f"{section.title} Assessment"
+            db.query(QuizQuestion).filter(QuizQuestion.quiz_id == quiz.id).delete()
+
+        for q_item in quiz_questions:
+            qq = QuizQuestion(
+                quiz_id=quiz.id,
+                question_type=q_item.get("question_type", "mcq"),
+                question_text=q_item.get("question_text", ""),
+                options_json=q_item.get("options"),
+                correct_answer=str(q_item.get("correct_answer", "")),
+                model_answer=q_item.get("model_answer"),
+                explanation=q_item.get("explanation"),
+                concept_tag=q_item.get("concept_tag", "core_concept"),
+                bloom_level=q_item.get("bloom_level", "Understand"),
+                exam_importance=int(q_item.get("exam_importance", 8)),
+                difficulty=q_item.get("difficulty", "medium"),
+                marks=float(q_item.get("marks", 1.0)),
+                source_reference=q_item.get("source_reference") or section.title,
+                video_timestamp_sec=int(q_item.get("video_timestamp_sec", 0)),
+            )
+            db.add(qq)
+        db.commit()
+
+        _upsert_artifact(
+            db,
+            section.id,
+            "quiz",
+            "completed",
+            content_json={"question_count": len(quiz_questions)},
+        )
+    except Exception as exc:
+        logger.error("Quiz generation failed for section %s: %s", section.id, exc)
+        warnings.append(f"Quiz: {exc}")
+        _upsert_artifact(db, section.id, "quiz", "failed", error_message=str(exc))
+
+    # 5 & 6. Multi-scene Educational Main Video & Summary Video (with interactive scene manifest fallback)
+    if job:
+        job.current_task = f"Rendering Chapter {section.section_number} Multi-Scene Lesson & Summary Videos"
+        job.progress_percent = max(job.progress_percent or 0, min(96, base_progress + 42))
+        db.commit()
+
+    main_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_main.mp4"
+    summary_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_summary.mp4"
+
+    try:
+        main_meta = await asyncio.to_thread(
+            generate_lesson_video,
+            course_title=course.title,
+            section_title=section.title,
+            narration_script=s_data.get("narration_script", ""),
+            key_points=key_points,
+            output_filename=main_video_file,
+            is_summary=False,
+            section_data=s_data,
+            institution_name=inst_name,
+        )
+        vtt_name = os.path.basename(main_meta["vtt_path"]) if main_meta.get("vtt_path") else None
+        main_url = f"/api/v1/courses/media/{main_video_file}" if main_meta.get("video_path") else None
+        _upsert_artifact(
+            db,
+            section.id,
+            "main_video",
+            "completed",
+            file_url=main_url,
+            content_json={
+                "mode": main_meta.get("mode", "mp4_multi_scene"),
+                "audio_mode": main_meta.get("audio_mode", "tts"),
+                "duration_sec": main_meta.get("duration_sec", 0),
+                "scene_count": main_meta.get("scene_count", 0),
+                "vtt_url": f"/api/v1/courses/media/{vtt_name}" if vtt_name else None,
+                "scenes": main_meta.get("scenes", []),
+                "institution_name": inst_name,
+            },
+        )
+    except Exception as exc:
+        logger.error("Main video gen failed for section %s: %s", section.id, exc)
+        warnings.append(f"Main Video: {exc}")
+        _upsert_artifact(db, section.id, "main_video", "failed", error_message=str(exc))
+
+    try:
+        sum_meta = await asyncio.to_thread(
+            generate_lesson_video,
+            course_title=course.title,
+            section_title=f"Summary: {section.title}",
+            narration_script=s_data.get("short_summary") or s_data.get("summary") or "Key takeaway points.",
+            key_points=key_points[:4],
+            output_filename=summary_video_file,
+            is_summary=True,
+            section_data=s_data,
+            institution_name=inst_name,
+        )
+        sum_vtt_name = os.path.basename(sum_meta["vtt_path"]) if sum_meta.get("vtt_path") else None
+        sum_url = f"/api/v1/courses/media/{summary_video_file}" if sum_meta.get("video_path") else None
+        _upsert_artifact(
+            db,
+            section.id,
+            "summary_video",
+            "completed",
+            file_url=sum_url,
+            content_json={
+                "mode": sum_meta.get("mode", "mp4_multi_scene"),
+                "audio_mode": sum_meta.get("audio_mode", "tts"),
+                "duration_sec": sum_meta.get("duration_sec", 0),
+                "scene_count": sum_meta.get("scene_count", 0),
+                "vtt_url": f"/api/v1/courses/media/{sum_vtt_name}" if sum_vtt_name else None,
+                "scenes": sum_meta.get("scenes", []),
+                "institution_name": inst_name,
+            },
+        )
+    except Exception as exc:
+        logger.error("Summary video gen failed for section %s: %s", section.id, exc)
+        warnings.append(f"Summary Video: {exc}")
+        _upsert_artifact(db, section.id, "summary_video", "failed", error_message=str(exc))
+
+    return {"warnings": warnings, "word_count": section.word_count}
+
+
+async def regenerate_single_chapter(course_id: str, section_id: str) -> Dict[str, Any]:
+    """Re-synthesize a single chapter and rebuild all 6 of its artifacts."""
+    db = SessionLocal()
+    try:
+        course = db.query(Course).filter(Course.id == course_id).first()
+        section = db.query(Section).filter(Section.id == section_id, Section.course_id == course_id).first()
+        if not course or not section:
+            raise ValueError("Course or section not found")
+
+        section.generation_status = "generating"
+        section.generation_error = None
+        db.commit()
+
+        course_meta = _build_course_meta(course)
+        extracted_text = _extract_course_materials_text(course)
+        outline_chapters = (course.syllabus_outline_json or {}).get("chapters") or []
+        matching_outline = next(
+            (ch for ch in outline_chapters if int(ch.get("section_number", -1)) == int(section.section_number)),
+            None,
+        ) or {
+            "section_number": section.section_number,
+            "module_title": section.module_title or f"Module {section.section_number}",
+            "title": section.title,
+            "duration_minutes": section.duration_minutes or 20,
+            "bloom_level": section.bloom_level or "Analyze",
+            "exam_importance": section.exam_importance or 8,
+        }
+
+        s_data = await generate_detailed_chapter(course_meta, matching_outline, material_context=extracted_text)
+        res = await build_section_artifacts(db, course, section, s_data)
+        return {
+            "status": "completed",
+            "section_id": section.id,
+            "word_count": res["word_count"],
+            "warnings": res["warnings"],
+            "ai_metadata": s_data.get("ai_metadata", {}),
+        }
+    except Exception as exc:
+        logger.exception("Single chapter regeneration failed: %s", exc)
+        sec = db.query(Section).filter(Section.id == section_id).first()
+        if sec:
+            sec.generation_status = "failed"
+            sec.generation_error = str(exc)
+            db.commit()
+        raise
+    finally:
+        db.close()
+
+
+async def retry_failed_sections_pipeline(course_id: str) -> Dict[str, Any]:
+    """Retry generation for any failed or incomplete chapters in a course."""
+    db = SessionLocal()
+    try:
+        sections = (
+            db.query(Section)
+            .filter(Section.course_id == course_id)
+            .order_by(Section.section_number.asc())
+            .all()
+        )
+        failed_ids = [s.id for s in sections if s.generation_status in ("failed", "partial", "pending")]
+    finally:
+        db.close()
+
+    results = []
+    for sid in failed_ids:
+        try:
+            r = await regenerate_single_chapter(course_id, sid)
+            results.append({"section_id": sid, "status": "completed", "word_count": r.get("word_count", 0)})
+        except Exception as exc:
+            results.append({"section_id": sid, "status": "failed", "error": str(exc)})
+    return {"retried_count": len(failed_ids), "results": results}
+
+
+async def run_course_generation_pipeline(
+    job_id: str,
+    course_id: str,
+    prompt: str,
+    number_of_sections: int,
+):
+    """Per-chapter resilient course generation pipeline producing rich hierarchical chapters, notes, videos & quizzes."""
     db = SessionLocal()
     try:
         job = db.query(GenerationJob).filter(GenerationJob.id == job_id).first()
         course = db.query(Course).filter(Course.id == course_id).first()
         if not job or not course:
-            logger.error(f"Job {job_id} or Course {course_id} not found")
             return
 
         job.status = "processing"
-        job.progress_percent = 10
-        job.current_task = "Generating academic curriculum and structured scripts"
+        job.progress_percent = 5
+        job.current_task = "Analyzing prompt, syllabus preferences & uploaded materials"
         db.commit()
 
-        # Step 1: Generate Curriculum & Section Scripts
-        extracted_text = ""
-        for m in course.materials:
-            if m.extracted_text:
-                extracted_text += f"\n{m.extracted_text[:1500]}"
+        extracted_text = _extract_course_materials_text(course)
+        course_meta = _build_course_meta(course, prompt_override=prompt)
 
-        sections_data = await generate_course_curriculum(
-            title=course.title,
-            prompt=prompt,
-            subject_domain=course.subject_domain or "Computer Science",
-            academic_level=course.academic_level or "Undergraduate",
+        # Stage 1: Generate Syllabus Outline (Course -> Modules -> Chapters)
+        job.current_task = "Synthesizing Course -> Module -> Chapter Syllabus Outline"
+        job.progress_percent = 12
+        db.commit()
+
+        outline = await generate_course_outline(
+            course_meta,
             number_of_sections=number_of_sections,
-            extracted_materials=extracted_text if extracted_text else None
+            material_context=extracted_text,
         )
-
-        job.progress_percent = 30
-        job.current_task = "Creating sections and initializing artifacts"
+        course.syllabus_outline_json = outline
+        if not course.description or len(course.description.strip()) < 40:
+            course.description = outline.get("course_overview") or prompt
         db.commit()
 
-        # Step 2: Create Section records in DB
-        created_sections = []
-        for s_data in sections_data:
-            sec_num = s_data.get("section_number", 1)
-            # Check if section exists
-            section = db.query(Section).filter(
-                Section.course_id == course.id,
-                Section.section_number == sec_num
-            ).first()
+        chapters_outline = outline.get("chapters", [])
+        total_secs = max(1, len(chapters_outline))
 
-            if not section:
-                section = Section(
+        # Pre-create section records cleanly so partial progress is observable
+        existing_secs = (
+            db.query(Section)
+            .filter(Section.course_id == course.id)
+            .order_by(Section.section_number.asc())
+            .all()
+        )
+        section_map: Dict[int, Section] = {s.section_number: s for s in existing_secs}
+        for ch in chapters_outline:
+            snum = int(ch.get("section_number", 1))
+            if snum not in section_map:
+                sec = Section(
                     course_id=course.id,
-                    section_number=sec_num,
-                    title=s_data.get("title", f"Section {sec_num}"),
-                    duration_minutes=s_data.get("duration_minutes", 15),
-                    bloom_level=s_data.get("bloom_level", "Understand"),
-                    exam_importance=s_data.get("exam_importance", 8),
-                    is_unlocked_by_default=(sec_num == 1)
+                    section_number=snum,
+                    module_title=ch.get("module_title", f"Module {snum}"),
+                    title=ch.get("title", f"Chapter {snum}"),
+                    duration_minutes=int(ch.get("duration_minutes", 20)),
+                    bloom_level=ch.get("bloom_level", "Understand"),
+                    exam_importance=int(ch.get("exam_importance", 8)),
+                    is_unlocked_by_default=(snum == 1),
+                    generation_status="generating",
                 )
-                db.add(section)
+                db.add(sec)
                 db.commit()
-                db.refresh(section)
-            
-            created_sections.append((section, s_data))
+                db.refresh(sec)
+                section_map[snum] = sec
 
-        total_sections = len(created_sections)
+        # Stage 2: Batch generate chapter-by-chapter cleanly
+        failed_notes: List[str] = []
+        fallback_used = bool((outline.get("ai_metadata") or {}).get("is_fallback"))
 
-        # Step 3: For each section, generate the 6 learning artifacts
-        for idx, (section, s_data) in enumerate(created_sections):
-            base_progress = 30 + int((idx / max(1, total_sections)) * 60)
-            
-            # --- Artifact 1: Section Script ---
-            job.current_task = f"Generating Section {section.section_number} Script"
-            job.progress_percent = base_progress + 2
+        for idx, ch_outline in enumerate(chapters_outline):
+            snum = int(ch_outline.get("section_number", idx + 1))
+            section = section_map[snum]
+            base_prog = 15 + int((idx / total_secs) * 80)
+
+            job.section_id = section.id
+            job.current_task = f"Authoring Chapter {idx + 1}/{total_secs}: {section.title} (Lessons & Concepts)"
+            job.progress_percent = base_prog
             db.commit()
 
-            art_script = db.query(GeneratedArtifact).filter(
-                GeneratedArtifact.section_id == section.id,
-                GeneratedArtifact.artifact_type == "script"
-            ).first()
-            if not art_script:
-                art_script = GeneratedArtifact(
-                    section_id=section.id,
-                    artifact_type="script",
-                    content_json=s_data,
-                    status="completed"
-                )
-                db.add(art_script)
-            else:
-                art_script.content_json = s_data
-                art_script.status = "completed"
-            db.commit()
-
-            # --- Artifact 4 & 5: Notes PDF & DOCX ---
-            job.current_task = f"Generating Section {section.section_number} Smart Notes (PDF & DOCX)"
-            job.progress_percent = base_progress + 4
-            db.commit()
-
-            pdf_filename = f"notes_{course.id[:8]}_sec_{section.section_number}.pdf"
-            docx_filename = f"notes_{course.id[:8]}_sec_{section.section_number}.docx"
+            def _on_ch_stage(stage: str) -> None:
+                if stage == "lessons":
+                    job.current_task = f"Authoring Chapter {idx + 1}/{total_secs}: Synthesizing Core Lessons & Worked Examples"
+                    job.progress_percent = min(94, base_prog + int(10 / total_secs))
+                elif stage == "exam_and_script":
+                    job.current_task = f"Authoring Chapter {idx + 1}/{total_secs}: Exam Takeaways, Practice & Lecture Script"
+                    job.progress_percent = min(94, base_prog + int(22 / total_secs))
+                db.commit()
 
             try:
-                generate_notes_pdf(course.title, section.title, s_data, pdf_filename)
-                pdf_status = "completed"
-            except Exception as e:
-                logger.error(f"PDF gen error: {e}")
-                pdf_status = "failed"
-
-            try:
-                generate_notes_docx(course.title, section.title, s_data, docx_filename)
-                docx_status = "completed"
-            except Exception as e:
-                logger.error(f"DOCX gen error: {e}")
-                docx_status = "failed"
-
-            art_pdf = db.query(GeneratedArtifact).filter(
-                GeneratedArtifact.section_id == section.id,
-                GeneratedArtifact.artifact_type == "notes_pdf"
-            ).first()
-            if not art_pdf:
-                art_pdf = GeneratedArtifact(
-                    section_id=section.id,
-                    artifact_type="notes_pdf",
-                    file_url=f"/api/v1/courses/notes/{pdf_filename}",
-                    status=pdf_status
+                s_data = await generate_detailed_chapter(
+                    course_meta,
+                    ch_outline,
+                    material_context=extracted_text,
+                    on_stage=_on_ch_stage,
                 )
-                db.add(art_pdf)
-            else:
-                art_pdf.file_url = f"/api/v1/courses/notes/{pdf_filename}"
-                art_pdf.status = pdf_status
-
-            art_docx = db.query(GeneratedArtifact).filter(
-                GeneratedArtifact.section_id == section.id,
-                GeneratedArtifact.artifact_type == "notes_docx"
-            ).first()
-            if not art_docx:
-                art_docx = GeneratedArtifact(
-                    section_id=section.id,
-                    artifact_type="notes_docx",
-                    file_url=f"/api/v1/courses/notes/{docx_filename}",
-                    status=docx_status
+                if (s_data.get("ai_metadata") or {}).get("is_fallback"):
+                    fallback_used = True
+                res = await build_section_artifacts(
+                    db,
+                    course,
+                    section,
+                    s_data,
+                    job=job,
+                    base_progress=min(94, base_prog + int(24 / total_secs)),
                 )
-                db.add(art_docx)
-            else:
-                art_docx.file_url = f"/api/v1/courses/notes/{docx_filename}"
-                art_docx.status = docx_status
-            db.commit()
-
-            # --- Artifact 6: Quiz ---
-            job.current_task = f"Generating Section {section.section_number} Assessment Quiz"
-            job.progress_percent = base_progress + 6
-            db.commit()
-
-            quiz_questions = await generate_section_quiz(section.title, s_data)
-            
-            # Check or create Quiz
-            quiz = db.query(Quiz).filter(Quiz.section_id == section.id).first()
-            if not quiz:
-                quiz = Quiz(
-                    section_id=section.id,
-                    title=f"{section.title} Mastery Assessment",
-                    pass_percentage=70,
-                    time_limit_minutes=15
-                )
-                db.add(quiz)
+                if res.get("warnings"):
+                    failed_notes.extend([f"Ch {snum}: {w}" for w in res["warnings"]])
+            except Exception as sec_exc:
+                logger.exception("Chapter %d failed in pipeline: %s", snum, sec_exc)
+                section.generation_status = "failed"
+                section.generation_error = str(sec_exc)
                 db.commit()
-                db.refresh(quiz)
+                failed_notes.append(f"Chapter {snum} ({section.title}) failed: {sec_exc}")
 
-            # Clear old questions if any on regenerate
-            db.query(QuizQuestion).filter(QuizQuestion.quiz_id == quiz.id).delete()
-            for q in quiz_questions:
-                q_rec = QuizQuestion(
-                    quiz_id=quiz.id,
-                    question_type=q.get("question_type", "mcq"),
-                    question_text=q.get("question_text", ""),
-                    options_json=q.get("options"),
-                    correct_answer=q.get("correct_answer"),
-                    model_answer=q.get("model_answer"),
-                    explanation=q.get("explanation"),
-                    concept_tag=q.get("concept_tag"),
-                    bloom_level=q.get("bloom_level", "Apply"),
-                    exam_importance=q.get("exam_importance", 8),
-                    video_timestamp_sec=q.get("video_timestamp_sec", 60)
-                )
-                db.add(q_rec)
-
-            art_quiz = db.query(GeneratedArtifact).filter(
-                GeneratedArtifact.section_id == section.id,
-                GeneratedArtifact.artifact_type == "quiz"
-            ).first()
-            if not art_quiz:
-                art_quiz = GeneratedArtifact(
-                    section_id=section.id,
-                    artifact_type="quiz",
-                    content_json={"question_count": len(quiz_questions)},
-                    status="completed"
-                )
-                db.add(art_quiz)
-            else:
-                art_quiz.status = "completed"
-            db.commit()
-
-            # --- Artifact 2 & 3: Main Video & Summary Video ---
-            job.current_task = f"Rendering Section {section.section_number} Lesson and Summary Videos"
-            job.progress_percent = base_progress + 8
-            db.commit()
-
-            import shutil
-            ffmpeg_available = bool(shutil.which("ffmpeg") or os.path.exists("/opt/homebrew/bin/ffmpeg")) and not os.getenv("VERCEL")
-
-            key_points = [c.get("title", "") for c in s_data.get("concepts", [])]
-            if not key_points:
-                key_points = s_data.get("learning_objectives", ["Core Principles", "Empirical Evaluation"])
-
-            main_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_main.mp4"
-            summary_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_summary.mp4"
-
-            main_vid_url = None
-            sum_vid_url = None
-            vid_error = None
-
-            if ffmpeg_available:
-                try:
-                    generate_lesson_video(
-                        course_title=course.title,
-                        section_title=section.title,
-                        narration_script=s_data.get("narration_script", ""),
-                        key_points=key_points,
-                        output_filename=main_video_file,
-                        is_summary=False
-                    )
-                    main_vid_status = "completed"
-                    main_vid_url = f"/api/v1/courses/media/{main_video_file}"
-                except Exception as e:
-                    logger.error(f"Main video gen error: {e}")
-                    main_vid_status = "failed"
-                    vid_error = str(e)
-
-                try:
-                    generate_lesson_video(
-                        course_title=course.title,
-                        section_title=f"Summary: {section.title}",
-                        narration_script=s_data.get("summary", "Key takeaway points from this lecture."),
-                        key_points=key_points[:3],
-                        output_filename=summary_video_file,
-                        is_summary=True
-                    )
-                    summary_vid_status = "completed"
-                    sum_vid_url = f"/api/v1/courses/media/{summary_video_file}"
-                except Exception as e:
-                    logger.error(f"Summary video gen error: {e}")
-                    summary_vid_status = "failed"
-                    vid_error = str(e)
-            else:
-                main_vid_status = "unavailable"
-                summary_vid_status = "unavailable"
-                vid_error = "FFmpeg binary unavailable in serverless runtime; interactive slide lecture active."
-
-            art_main_vid = db.query(GeneratedArtifact).filter(
-                GeneratedArtifact.section_id == section.id,
-                GeneratedArtifact.artifact_type == "main_video"
-            ).first()
-            if not art_main_vid:
-                art_main_vid = GeneratedArtifact(
-                    section_id=section.id,
-                    artifact_type="main_video",
-                    file_url=main_vid_url,
-                    status=main_vid_status,
-                    error_message=vid_error
-                )
-                db.add(art_main_vid)
-            else:
-                art_main_vid.file_url = main_vid_url
-                art_main_vid.status = main_vid_status
-                art_main_vid.error_message = vid_error
-
-            art_sum_vid = db.query(GeneratedArtifact).filter(
-                GeneratedArtifact.section_id == section.id,
-                GeneratedArtifact.artifact_type == "summary_video"
-            ).first()
-            if not art_sum_vid:
-                art_sum_vid = GeneratedArtifact(
-                    section_id=section.id,
-                    artifact_type="summary_video",
-                    file_url=sum_vid_url,
-                    status=summary_vid_status,
-                    error_message=vid_error
-                )
-                db.add(art_sum_vid)
-            else:
-                art_sum_vid.file_url = sum_vid_url
-                art_sum_vid.status = summary_vid_status
-                art_sum_vid.error_message = vid_error
-            db.commit()
-
-        # Step 4: Finalize Job
-        job.status = "completed"
         job.progress_percent = 100
-        job.current_task = "All course artifacts generated successfully"
+        if len(failed_notes) >= total_secs:
+            job.status = "failed"
+            job.current_task = "Generation encountered critical errors"
+        else:
+            job.status = "completed"
+            job.current_task = "All Chapters & Multimodal Assets Ready"
+
+        notes_summary = []
+        if fallback_used:
+            notes_summary.append("AI provider offline/fallback triggered for one or more parts.")
+        if not is_ffmpeg_available():
+            notes_summary.append("FFmpeg unavailable; interactive multi-scene slide manifests generated.")
+        if failed_notes:
+            notes_summary.extend(failed_notes[:5])
+        job.error_details = "; ".join(notes_summary) if notes_summary else None
         db.commit()
-        logger.info(f"Course generation pipeline {job_id} completed successfully!")
 
     except Exception as exc:
-        logger.exception(f"Pipeline {job_id} encountered critical failure: {exc}")
-        job.status = "failed"
-        job.error_details = str(exc)
-        db.commit()
+        logger.exception("Critical pipeline failure: %s", exc)
+        if db:
+            job = db.query(GenerationJob).filter(GenerationJob.id == job_id).first()
+            if job:
+                job.status = "failed"
+                job.error_details = str(exc)
+                db.commit()
     finally:
         db.close()

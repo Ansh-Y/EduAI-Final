@@ -104,6 +104,13 @@ class Course(Base):
     is_published = Column(Boolean, default=False)
     approval_status = Column(String, default="draft", index=True) # draft, pending_approval, approved, rejected
     approval_comment = Column(Text, nullable=True)
+    semester_or_year = Column(String, default="Semester 1")
+    pedagogical_objectives = Column(Text, nullable=True)
+    topics_list_json = Column(JSON, nullable=True)
+    difficulty_preference = Column(String, default="Intermediate")
+    assessment_preferences = Column(String, nullable=True)
+    additional_instructions = Column(Text, nullable=True)
+    syllabus_outline_json = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
@@ -127,7 +134,12 @@ class Section(Base):
     bloom_level = Column(String, default="Understand") # Remember, Understand, Apply, Analyze, Evaluate, Create
     exam_importance = Column(Integer, default=8) # 1-10
     is_unlocked_by_default = Column(Boolean, default=False)
+    module_title = Column(String, nullable=True)
+    generation_status = Column(String, default="completed")
+    generation_error = Column(Text, nullable=True)
+    word_count = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     course = relationship("Course", back_populates="sections")
     artifacts = relationship("GeneratedArtifact", back_populates="section", cascade="all, delete-orphan")
@@ -208,6 +220,9 @@ class QuizQuestion(Base):
     concept_tag = Column(String, nullable=True, index=True)
     bloom_level = Column(String, default="Apply")
     exam_importance = Column(Integer, default=8)
+    difficulty = Column(String, default="medium")
+    marks = Column(Float, default=1.0)
+    source_reference = Column(String, nullable=True)
     video_timestamp_sec = Column(Integer, default=0)
 
     quiz = relationship("Quiz", back_populates="questions")
@@ -363,3 +378,45 @@ class IntegrationSetting(Base):
     last_tested_at = Column(DateTime(timezone=True), nullable=True)
     error_message = Column(Text, nullable=True)
     config_json = Column(JSON, default={})
+
+
+class ChatConversation(Base):
+    __tablename__ = "chat_conversations"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    course_id = Column(String, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    section_id = Column(String, ForeignKey("sections.id", ondelete="SET NULL"), nullable=True, index=True)
+    lesson_title = Column(String, nullable=True)
+    title = Column(String, default="Course Q&A Session")
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+    messages = relationship("ChatMessage", back_populates="conversation", cascade="all, delete-orphan", order_by="ChatMessage.created_at")
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    conversation_id = Column(String, ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String, nullable=False)  # 'user' or 'assistant'
+    content = Column(Text, nullable=False)
+    sources_json = Column(JSON, default=list)
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    retrieval_mode = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+
+    conversation = relationship("ChatConversation", back_populates="messages")
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    token_jti = Column(String, nullable=False, unique=True, index=True)
+    user_id = Column(String, nullable=True, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    revoked_at = Column(DateTime(timezone=True), default=utc_now)

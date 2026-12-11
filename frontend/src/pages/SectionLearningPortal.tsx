@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { api } from '../services/api';
+import { api, resolveApiUrl } from '../services/api';
+import { AcademicMarkdown } from '../components/common/AcademicMarkdown';
+import { AdaptiveRemediationModal } from '../components/common/AdaptiveRemediationModal';
 import {
   Video,
   FileText,
@@ -14,197 +16,327 @@ import {
   Play,
   Pause,
   Volume2,
+  VolumeX,
+  Maximize2,
   Clock,
   Layers,
   ChevronRight,
+  ChevronLeft,
   Send,
-  RotateCcw
+  RotateCcw,
+  Copy,
+  Check,
+  Trash2,
+  Plus,
+  BookOpen,
+  Lightbulb,
+  Captions,
 } from 'lucide-react';
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
 
 export const SectionLearningPortal: React.FC = () => {
   const { courseId, sectionId } = useParams<{ courseId: string; sectionId: string }>();
+  const navigate = useNavigate();
+
   const [activeTab, setActiveTab] = useState<'main_video' | 'summary_video' | 'notes' | 'quiz' | 'ask'>('main_video');
   const [course, setCourse] = useState<any>(null);
   const [section, setSection] = useState<any>(null);
+  const [sectionProgress, setSectionProgress] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
-  // Video State
+  // Video & Interactive Scene Player State
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
+  const [volume, setVolume] = useState<number>(1.0);
+  const [muted, setMuted] = useState(false);
   const [watchPercentage, setWatchPercentage] = useState<number>(0);
-  const [videoDuration, setVideoDuration] = useState<number>(600);
+  const [videoDuration, setVideoDuration] = useState<number>(180);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
-  const [mainVideoError, setMainVideoError] = useState(false);
-  const [summaryVideoError, setSummaryVideoError] = useState(false);
+  const [interactiveMode, setInteractiveMode] = useState(false);
+  const [activeSceneIdx, setActiveSceneIdx] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [progressSavedMsg, setProgressSavedMsg] = useState<string | null>(null);
 
   const currentTimeRef = useRef(0);
-  const durationRef = useRef(600);
-  const watchPctRef = useRef(0);
+  const durationRef = useRef(180);
+
+  // Practice hints reveal map
+  const [revealedHints, setRevealedHints] = useState<{ [idx: number]: boolean }>({});
 
   // Quiz State
   const [quiz, setQuiz] = useState<any>(null);
   const [quizAnswers, setQuizAnswers] = useState<{ [key: string]: string }>({});
-  const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [quizResult, setQuizResult] = useState<any>(null);
   const [submittingQuiz, setSubmittingQuiz] = useState(false);
+  const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(900);
+  const [remediationTarget, setRemediationTarget] = useState<{ concept: string; sectionId: string } | null>(null);
 
-  // Chat / Ask Anything State
-  const [chatMessages, setChatMessages] = useState<Array<{ role: 'user' | 'assistant'; content: string; sources?: any[] }>>([
-    {
-      role: 'assistant',
-      content: 'Welcome to the Section Learning Assistant! I am grounded in your official lecture scripts and uploaded course notes. Ask me to clarify theorems, mathematical proofs, or examination questions.'
-    }
-  ]);
+  // Chat / AI Tutor State
+  const [conversations, setConversations] = useState<any[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [lessonScope, setLessonScope] = useState<string>('');
+  const [chatMessages, setChatMessages] = useState<
+    Array<{
+      id?: string;
+      role: 'user' | 'assistant';
+      content: string;
+      sources?: any[];
+      provider?: string;
+      model?: string;
+      retrieval_mode?: string;
+      error?: string;
+    }>
+  >([]);
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
+  const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
-  const navigate = useNavigate();
+  const loadAll = async () => {
+    if (!courseId || !sectionId) return;
+    setLoading(true);
+    try {
+      const [cData, sData, progMap] = await Promise.all([
+        api.getCourseDetail(courseId),
+        api.getSection(sectionId),
+        api.getStudentCourseProgress(courseId).catch(() => ({})),
+      ]);
+      setCourse(cData);
+      setSection(sData);
+      const secProg = (progMap as any)?.[sectionId] || null;
+      setSectionProgress(secProg);
+      if (secProg?.video_watch_percentage) {
+        setWatchPercentage(secProg.video_watch_percentage);
+      }
 
-  // Load existing progress + Course and Section Data
-  useEffect(() => {
-    const fetchData = async () => {
-      if (!courseId || !sectionId) return;
-      setMainVideoError(false);
-      setSummaryVideoError(false);
+      // Check video URL vs interactive scene fallback
+      const mainArt = sData?.artifacts?.main_video;
+      if (!mainArt?.file_url) {
+        setInteractiveMode(true);
+      }
+
+      // Load quiz
       try {
-        const [cData, sData, pData] = await Promise.all([
-          api.getCourseDetail(courseId),
-          api.getSection(sectionId),
-          api.getStudentCourseProgress(courseId).catch(() => null),
-        ]);
-        setCourse(cData);
-        setSection(sData);
-
-        const secProg = pData?.sections?.[sectionId];
-        if (secProg) {
-          const pct = Math.round(secProg.video_watch_percentage || 0);
-          setWatchPercentage(pct);
-          watchPctRef.current = pct;
-          setCurrentTime(secProg.video_watched_seconds || 0);
-          currentTimeRef.current = secProg.video_watched_seconds || 0;
-          setVideoDuration(secProg.video_duration_seconds || 600);
-          durationRef.current = secProg.video_duration_seconds || 600;
+        const qData = await api.getQuiz(sectionId);
+        setQuiz(qData);
+        setRemainingSeconds((qData.time_limit_minutes || 15) * 60);
+        const savedDraft = localStorage.getItem(`eduai_quiz_draft_${qData.id}`);
+        if (savedDraft) {
+          try {
+            setQuizAnswers(JSON.parse(savedDraft));
+          } catch {}
         }
-
-        // Fetch Quiz if available
-        try {
-          const qData = await api.getQuiz(sData.id);
-          setQuiz(qData);
-        } catch {
-          // If section has no quiz
-        }
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
+      } catch {
+        setQuiz(null);
       }
-    };
-    fetchData();
+
+      // Load persisted conversations for this course
+      try {
+        const convList = await api.listChatConversations(courseId);
+        setConversations(convList || []);
+        if (convList && convList.length > 0) {
+          const first = convList[0];
+          setActiveConversationId(first.id);
+          const msgData = await api.getChatMessages(first.id);
+          setChatMessages(msgData.messages || []);
+        } else {
+          setChatMessages([]);
+        }
+      } catch {
+        setConversations([]);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+      setActiveSceneIdx(0);
+      setQuizResult(null);
+      setConfirmSubmit(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
     return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     };
   }, [courseId, sectionId]);
 
-  const syncProgressToServer = async (watchedSec?: number, durSec?: number) => {
+  // Quiz countdown timer when quiz tab open and unsubmitted
+  useEffect(() => {
+    if (activeTab !== 'quiz' || !quiz || quizResult || remainingSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setRemainingSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeTab, quiz, quizResult, remainingSeconds > 0]);
+
+  // Quiz autosave
+  useEffect(() => {
+    if (quiz?.id && !quizResult) {
+      localStorage.setItem(`eduai_quiz_draft_${quiz.id}`, JSON.stringify(quizAnswers));
+    }
+  }, [quizAnswers, quiz?.id, quizResult]);
+
+  // Video heartbeat tracker
+  useEffect(() => {
+    if (!sectionId || (activeTab !== 'main_video' && activeTab !== 'summary_video')) return;
+    const interval = setInterval(() => {
+      if (isPlaying || isSpeaking) {
+        api
+          .updateVideoProgress({
+            section_id: sectionId,
+            watched_seconds: Math.max(currentTimeRef.current, durationRef.current * (watchPercentage / 100)),
+            duration_seconds: Math.max(10, durationRef.current),
+          })
+          .then((res) => {
+            if (res?.watch_percentage !== undefined) {
+              setWatchPercentage(res.watch_percentage);
+            }
+          })
+          .catch(() => {});
+      }
+    }, 8000);
+    return () => clearInterval(interval);
+  }, [sectionId, activeTab, isPlaying, isSpeaking]);
+
+  const activeArt = activeTab === 'summary_video' ? section?.artifacts?.summary_video : section?.artifacts?.main_video;
+  const mediaVersion = activeArt?.updated_at ? `?v=${encodeURIComponent(String(activeArt.updated_at))}` : '';
+  const videoUrl = activeArt?.file_url ? `${resolveApiUrl(activeArt.file_url)}${mediaVersion}` : null;
+  const vttUrl = activeArt?.content_json?.vtt_url ? `${resolveApiUrl(activeArt.content_json.vtt_url)}${mediaVersion}` : null;
+  const scenes: any[] = activeArt?.content_json?.scenes || [];
+  const scriptData = section?.artifacts?.script?.content_json || {};
+
+  // Keep HTML5 track caption mode synced with CC button
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (vid && vid.textTracks && vid.textTracks.length > 0) {
+      vid.textTracks[0].mode = subtitlesEnabled ? 'showing' : 'hidden';
+    }
+  }, [subtitlesEnabled, videoUrl]);
+
+  // Sync active scene highlight while MP4 plays
+  useEffect(() => {
+    if (!scenes.length || interactiveMode) return;
+    const matchIdx = scenes.findIndex(
+      (sc) => currentTime >= Number(sc.start_sec || 0) && currentTime <= Number(sc.end_sec || 99999)
+    );
+    if (matchIdx !== -1 && matchIdx !== activeSceneIdx) {
+      setActiveSceneIdx(matchIdx);
+    }
+  }, [currentTime, scenes, interactiveMode]);
+
+  const saveExplicitProgress = async (pctSeconds?: number, totalDur?: number) => {
     if (!sectionId) return;
-    const w = watchedSec ?? currentTimeRef.current;
-    const d = durSec ?? (durationRef.current || 600);
-    if (w <= 0) return;
+    const d = Math.max(10, totalDur || durationRef.current || 120);
+    const w = pctSeconds ?? d;
     try {
-      await api.updateVideoProgress({
+      const res = await api.updateVideoProgress({
         section_id: sectionId,
         watched_seconds: w,
         duration_seconds: d,
       });
-    } catch {
-      // Silently handle transient progress error
+      setWatchPercentage(res.watch_percentage);
+      setProgressSavedMsg(`Progress saved (${res.watch_percentage}%)`);
+      setTimeout(() => setProgressSavedMsg(null), 3500);
+    } catch (e: any) {
+      setProgressSavedMsg(e.message || 'Progress save failed');
     }
   };
 
-  // Video Progress Tracker
-  const handleTimeUpdate = () => {
-    if (!videoRef.current) return;
-    const curr = videoRef.current.currentTime;
-    const dur = videoRef.current.duration || 600;
-    currentTimeRef.current = curr;
-    durationRef.current = dur;
-    setCurrentTime(curr);
-    setVideoDuration(dur);
-    const pct = Math.min(100, Math.round((curr / dur) * 100));
-    if (pct > watchPctRef.current) {
-      const crossed80 = watchPctRef.current < 80 && pct >= 80;
-      watchPctRef.current = pct;
-      setWatchPercentage(pct);
-      if (crossed80) {
-        syncProgressToServer(curr, dur);
-      }
+  const handlePlayPauseVideo = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      vid.play().catch(() => setInteractiveMode(true));
+      setIsPlaying(true);
+    } else {
+      vid.pause();
+      setIsPlaying(false);
     }
   };
 
-  // Sync Video Progress to Backend every 5s cleanly without resetting on every frame
-  useEffect(() => {
-    if (!sectionId) return;
-    const interval = setInterval(() => {
-      if (watchPctRef.current > 0) {
-        syncProgressToServer();
-      }
-    }, 5000);
-    return () => {
-      clearInterval(interval);
-      if (watchPctRef.current > 0) {
-        syncProgressToServer();
-      }
-    };
-  }, [sectionId]);
-
-  const handleToggleSpeech = (text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (isSpeaking) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
-      return;
+  const handleSeek = (sec: number) => {
+    if (videoRef.current && !interactiveMode) {
+      videoRef.current.currentTime = sec;
+      setCurrentTime(sec);
+      currentTimeRef.current = sec;
     }
+  };
+
+  const handleSceneClick = (idx: number) => {
+    setActiveSceneIdx(idx);
+    const sc = scenes[idx];
+    if (!sc) return;
+    if (interactiveMode) {
+      if (isSpeaking && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        speakScene(idx);
+      }
+      const total = Math.max(1, scenes.length);
+      const dur = Math.max(20, Number(activeArt?.content_json?.duration_sec || total * 15));
+      saveExplicitProgress(((idx + 1) / total) * dur, dur);
+    } else if (videoRef.current) {
+      handleSeek(Number(sc.start_sec || 0));
+    }
+  };
+
+  const speakScene = (idx: number) => {
+    if (!('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
+    const sc = scenes[idx];
+    const text = sc?.narration || scriptData.narration_script || section?.title || '';
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = playbackSpeed;
-    utter.onend = () => setIsSpeaking(false);
-    utter.onerror = () => setIsSpeaking(false);
-    setIsSpeaking(true);
+    utter.volume = muted ? 0 : volume;
+    utter.onstart = () => setIsSpeaking(true);
+    utter.onend = () => {
+      setIsSpeaking(false);
+      if (idx + 1 < scenes.length) {
+        setActiveSceneIdx(idx + 1);
+        const total = Math.max(1, scenes.length);
+        const dur = Math.max(20, Number(activeArt?.content_json?.duration_sec || total * 15));
+        saveExplicitProgress(((idx + 2) / total) * dur, dur);
+      }
+    };
     window.speechSynthesis.speak(utter);
   };
 
-  const handleMarkLectureStudied = async () => {
-    if (!sectionId) return;
-    const dur = durationRef.current || 600;
-    const targetWatched = Math.max(currentTimeRef.current, dur * 0.85);
-    currentTimeRef.current = targetWatched;
-    watchPctRef.current = 85;
-    setCurrentTime(targetWatched);
-    setWatchPercentage(85);
-    await syncProgressToServer(targetWatched, dur);
-    setProgressSavedMsg('Lecture engagement recorded (85%). Section video requirement satisfied!');
-    setTimeout(() => setProgressSavedMsg(null), 5000);
-  };
-
-  const handleSpeedChange = (speed: number) => {
-    setPlaybackSpeed(speed);
-    if (videoRef.current) {
-      videoRef.current.playbackRate = speed;
+  const toggleFullscreen = () => {
+    const el = playerContainerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      el.requestFullscreen().catch(() => {});
     }
   };
 
-  // Submit Quiz
+  // Toggle Subtitle tracks properly
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !vid.textTracks || vid.textTracks.length === 0) return;
+    for (let i = 0; i < vid.textTracks.length; i++) {
+      vid.textTracks[i].mode = subtitlesEnabled ? 'showing' : 'hidden';
+    }
+  }, [subtitlesEnabled, videoUrl, activeTab]);
+
   const handleSubmitQuiz = async () => {
     if (!quiz) return;
+    setConfirmSubmit(false);
     setSubmittingQuiz(true);
     try {
-      const answersPayload = quiz.questions.map((q: any) => ({
+      const answersPayload = (quiz.questions || []).map((q: any) => ({
         question_id: q.id,
         student_answer: quizAnswers[q.id] || '',
       }));
@@ -213,368 +345,540 @@ export const SectionLearningPortal: React.FC = () => {
         answers: answersPayload,
       });
       setQuizResult(res);
-      setQuizSubmitted(true);
-    } catch (e) {
-      console.error('Quiz submission error:', e);
+      localStorage.removeItem(`eduai_quiz_draft_${quiz.id}`);
+    } catch (e: any) {
+      alert(e.message || 'Quiz submission failed');
     } finally {
       setSubmittingQuiz(false);
     }
   };
 
-  // Ask Chat RAG
-  const handleSendChat = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatInput.trim() || chatLoading) return;
-
-    const userText = chatInput.trim();
-    setChatInput('');
-    setChatMessages(prev => [...prev, { role: 'user', content: userText }]);
-    setChatLoading(true);
-
+  const selectConversation = async (convId: string) => {
+    setActiveConversationId(convId);
     try {
-      const history = chatMessages.map(m => ({ role: m.role, content: m.content }));
-      const res = await api.askChat({
-        course_id: courseId,
-        section_id: sectionId,
-        message: userText,
-        history,
-      });
+      const res = await api.getChatMessages(convId);
+      setChatMessages(res.messages || []);
+    } catch {}
+  };
 
-      setChatMessages(prev => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: res.reply,
-          sources: res.sources,
+  const handleNewConversation = () => {
+    setActiveConversationId(null);
+    setChatMessages([]);
+  };
+
+  const handleDeleteConversation = async (convId: string) => {
+    try {
+      await api.deleteChatConversation(convId);
+      const remaining = conversations.filter((c) => c.id !== convId);
+      setConversations(remaining);
+      if (activeConversationId === convId) {
+        if (remaining.length > 0) {
+          await selectConversation(remaining[0].id);
+        } else {
+          handleNewConversation();
         }
-      ]);
+      }
     } catch (e) {
-      setChatMessages(prev => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: 'I apologize, but I encountered an error consulting the course transcripts. Please try again.',
-        }
-      ]);
-    } finally {
-      setChatLoading(false);
+      console.error(e);
     }
   };
 
-  if (loading) {
-    return <div className="py-12 text-center text-sm text-academic-graphite font-serif">Loading learning environment...</div>;
+  const sendChatMessage = async (overrideMsg?: string) => {
+    const promptText = (overrideMsg ?? chatInput).trim();
+    if (!promptText || !courseId || chatLoading) return;
+
+    if (!overrideMsg) setChatInput('');
+    const nextUserMsg = { role: 'user' as const, content: promptText };
+    setChatMessages((prev) => [...prev, nextUserMsg]);
+    setChatLoading(true);
+    setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+
+    try {
+      const res = await api.askChat({
+        course_id: courseId,
+        section_id: sectionId,
+        conversation_id: activeConversationId,
+        lesson_title: lessonScope || undefined,
+        message: promptText,
+        history: chatMessages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+      });
+      if (res.conversation_id && res.conversation_id !== activeConversationId) {
+        setActiveConversationId(res.conversation_id);
+        api.listChatConversations(courseId).then(setConversations).catch(() => {});
+      }
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: res.message_id,
+          role: 'assistant',
+          content: res.reply,
+          sources: res.sources,
+          provider: res.provider,
+          model: res.model,
+          retrieval_mode: res.retrieval_mode,
+          error: res.error,
+        },
+      ]);
+    } catch (e: any) {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: `Request failed: ${e.message || 'Unable to reach AI Tutor.'}`,
+          error: e.message || 'Request failed',
+        },
+      ]);
+    } finally {
+      setChatLoading(false);
+      setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+    }
+  };
+
+  if (loading || !section) {
+    return (
+      <div className="py-12 text-center text-sm font-serif text-academic-graphite">
+        Loading chapter learning workspace...
+      </div>
+    );
   }
 
-  const artifacts = section?.artifacts || {};
-  const mainVideoUrl = artifacts.main_video?.file_url;
-  const summaryVideoUrl = artifacts.summary_video?.file_url;
-  const pdfUrl = artifacts.notes_pdf?.file_url;
-  const docxUrl = artifacts.notes_docx?.file_url;
-  const scriptData = artifacts.script?.content_json || {};
+  const pdfArt = section.artifacts?.notes_pdf;
+  const docxArt = section.artifacts?.notes_docx;
+  const pdfUrl = pdfArt?.file_url ? `${resolveApiUrl(pdfArt.file_url)}?v=${encodeURIComponent(String(pdfArt.updated_at || ''))}` : null;
+  const docxUrl = docxArt?.file_url ? `${resolveApiUrl(docxArt.file_url)}?v=${encodeURIComponent(String(docxArt.updated_at || ''))}` : null;
+  const lessons: any[] = scriptData.lessons || [];
+  const concepts: any[] = scriptData.concepts || [];
+  const currentScene = scenes[activeSceneIdx] || null;
+
+  const courseSections: any[] = course?.sections || [];
+  const curIdx = courseSections.findIndex((s) => s.id === section.id);
+  const prevSec = curIdx > 0 ? courseSections[curIdx - 1] : null;
+  const nextSec = curIdx !== -1 && curIdx + 1 < courseSections.length ? courseSections[curIdx + 1] : null;
+
+  const answeredCount = Object.values(quizAnswers).filter((v) => v && v.trim().length > 0).length;
+  const totalQCount = quiz?.questions?.length || 0;
 
   return (
     <div className="space-y-6">
-      {/* Top Header */}
-      <div>
-        <Link to={`/courses/${courseId}`} className="inline-flex items-center gap-2 text-xs text-academic-graphite hover:text-academic-ink mb-3">
-          <ArrowLeft className="w-3.5 h-3.5" /> Back to Course Syllabus
-        </Link>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-academic-border pb-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-mono uppercase px-2 py-0.5 bg-academic-ivory border border-academic-border rounded font-semibold text-academic-forest">
-                Module 0{section?.section_number}
+      {/* Top Breadcrumb & Chapter Navigation */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-academic-border pb-4">
+        <div>
+          <Link
+            to={`/courses/${courseId}`}
+            className="inline-flex items-center gap-1.5 text-xs font-mono text-academic-forest hover:underline mb-1.5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to {course?.title || 'Course Syllabus'}
+          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            {section.module_title && (
+              <span className="px-2 py-0.5 rounded bg-academic-ivory border border-academic-border text-[10px] font-mono uppercase text-academic-forest font-semibold">
+                {section.module_title}
               </span>
-              <span className="text-[10px] font-mono text-academic-muted">
-                Bloom's: {section?.bloom_level} • Exam Importance: {section?.exam_importance}/10
+            )}
+            <span className="text-[11px] font-mono text-academic-muted">
+              Chapter {section.section_number} • Bloom: {section.bloom_level}
+            </span>
+            {watchPercentage >= 80 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-semibold">
+                <CheckCircle2 className="w-3 h-3" /> Video Watched ({watchPercentage}%)
               </span>
-            </div>
-            <h1 className="font-editorial text-2xl font-bold text-academic-ink mt-1">
-              {section?.title}
-            </h1>
+            )}
           </div>
+          <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-academic-ink mt-1">
+            {section.title}
+          </h1>
+        </div>
 
-          <div className="flex items-center gap-3">
-            <div className="text-right">
-              <span className="text-[10px] font-mono uppercase text-academic-muted block">Video Completion</span>
-              <span className={`text-xs font-mono font-bold ${watchPercentage >= 80 ? 'text-academic-forest' : 'text-academic-orange'}`}>
-                {watchPercentage}% (Target: 80%)
-              </span>
-            </div>
-          </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {prevSec && (
+            <button
+              onClick={() => navigate(`/courses/${courseId}/sections/${prevSec.id}`)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-mono border border-academic-border bg-academic-paper hover:border-academic-forest rounded text-academic-ink"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" /> Prev Ch
+            </button>
+          )}
+          {nextSec && (
+            <button
+              onClick={() => navigate(`/courses/${courseId}/sections/${nextSec.id}`)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-mono border border-academic-border bg-academic-paper hover:border-academic-forest rounded text-academic-ink"
+            >
+              Next Ch <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* 5 Main Learning Tabs */}
-      <div className="flex border-b border-academic-border space-x-6 text-xs font-medium overflow-x-auto">
-        <button
-          onClick={() => setActiveTab('main_video')}
-          className={`pb-3 font-semibold flex items-center gap-2 transition-all whitespace-nowrap ${
-            activeTab === 'main_video'
-              ? 'text-academic-forest border-b-2 border-academic-forest'
-              : 'text-academic-graphite hover:text-academic-ink'
-          }`}
-        >
-          <Video className="w-4 h-4" /> 1. Main Lecture
-        </button>
-
-        <button
-          onClick={() => setActiveTab('summary_video')}
-          className={`pb-3 font-semibold flex items-center gap-2 transition-all whitespace-nowrap ${
-            activeTab === 'summary_video'
-              ? 'text-academic-forest border-b-2 border-academic-forest'
-              : 'text-academic-graphite hover:text-academic-ink'
-          }`}
-        >
-          <Clock className="w-4 h-4 text-academic-orange" /> 2. Summary Video
-        </button>
-
-        <button
-          onClick={() => setActiveTab('notes')}
-          className={`pb-3 font-semibold flex items-center gap-2 transition-all whitespace-nowrap ${
-            activeTab === 'notes'
-              ? 'text-academic-forest border-b-2 border-academic-forest'
-              : 'text-academic-graphite hover:text-academic-ink'
-          }`}
-        >
-          <FileText className="w-4 h-4" /> 3. Smart Notes & Files
-        </button>
-
-        <button
-          onClick={() => setActiveTab('quiz')}
-          className={`pb-3 font-semibold flex items-center gap-2 transition-all whitespace-nowrap ${
-            activeTab === 'quiz'
-              ? 'text-academic-forest border-b-2 border-academic-forest'
-              : 'text-academic-graphite hover:text-academic-ink'
-          }`}
-        >
-          <HelpCircle className="w-4 h-4 text-academic-orange" /> 4. Section Quiz
-        </button>
-
-        <button
-          onClick={() => setActiveTab('ask')}
-          className={`pb-3 font-semibold flex items-center gap-2 transition-all whitespace-nowrap ${
-            activeTab === 'ask'
-              ? 'text-academic-forest border-b-2 border-academic-forest'
-              : 'text-academic-graphite hover:text-academic-ink'
-          }`}
-        >
-          <Sparkles className="w-4 h-4 text-academic-forest" /> 5. Ask Anything (AI RAG)
-        </button>
+      {/* Mode Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-academic-border pb-3">
+        {[
+          { id: 'main_video', label: 'Lesson Video', icon: Video },
+          { id: 'summary_video', label: 'Quick Summary', icon: Clock },
+          { id: 'notes', label: 'Chapter Notes & Lessons', icon: BookOpen },
+          { id: 'quiz', label: `Quiz Assessment${totalQCount ? ` (${totalQCount})` : ''}`, icon: HelpCircle },
+          { id: 'ask', label: 'AI Course Tutor', icon: MessageSquare },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as any)}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all ${
+                active
+                  ? 'bg-academic-forest text-white shadow-academic-sm'
+                  : 'bg-academic-paper border border-academic-border text-academic-graphite hover:border-academic-forest hover:text-academic-ink'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* TAB 1: MAIN LECTURE VIDEO */}
-      {activeTab === 'main_video' && (
-        <div className="space-y-6">
-          <div className="bg-academic-paper border border-academic-border rounded-lg overflow-hidden shadow-academic-md">
-            {mainVideoUrl && !mainVideoError ? (
-              <div className="relative aspect-video bg-black flex items-center justify-center">
-                <video
-                  ref={videoRef}
-                  src={mainVideoUrl}
-                  controls
-                  onTimeUpdate={handleTimeUpdate}
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => {
-                    setIsPlaying(false);
-                    syncProgressToServer();
-                  }}
-                  onError={() => setMainVideoError(true)}
-                  className="w-full h-full object-contain"
-                >
-                  <track
-                    kind="subtitles"
-                    label="English"
-                    srcLang="en"
-                    default={subtitlesEnabled}
-                    src={mainVideoUrl.replace('.mp4', '_subtitles.vtt')}
-                  />
-                  Your browser does not support the video tag.
-                </video>
-              </div>
-            ) : (
-              <div className="p-8 bg-academic-ivory space-y-5 border-b border-academic-border">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-academic-border">
-                  <div>
-                    <span className="text-[10px] font-mono uppercase text-academic-orange font-semibold">
-                      Interactive Slide & Narration Lecture Mode
-                    </span>
-                    <h3 className="font-editorial text-2xl font-bold text-academic-ink mt-1">
-                      {section?.title}
-                    </h3>
-                    <p className="text-[11px] text-academic-graphite mt-1">
-                      MP4 video encoding requires FFmpeg (run locally or via GPU worker). Use the interactive lecture narration and slide reader below.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => handleToggleSpeech(scriptData.narration_script || section?.title || '')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-academic-paper border border-academic-border rounded text-xs font-semibold text-academic-ink hover:border-academic-forest transition-all"
-                    >
-                      <Volume2 className="w-4 h-4 text-academic-forest" />
-                      <span>{isSpeaking ? 'Stop Audio' : 'Play Narration'}</span>
-                    </button>
-                    <button
-                      onClick={handleMarkLectureStudied}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded shadow-academic-sm transition-all"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{watchPercentage >= 80 ? 'Lecture Completed (≥80%)' : 'Complete Lecture Study'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {progressSavedMsg && (
-                  <div className="p-3 bg-academic-sage/40 border border-academic-forest text-academic-forest rounded text-xs font-semibold">
-                    {progressSavedMsg}
-                  </div>
-                )}
-
-                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-3">
-                  <span className="text-[10px] font-mono uppercase text-academic-forest font-bold block">
-                    Verbatim Lecture Narration
+      {/* TAB 1 & 2: MULTI-SCENE VIDEO + INTERACTIVE SLIDE PLAYER */}
+      {(activeTab === 'main_video' || activeTab === 'summary_video') && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-8 space-y-4">
+            <div
+              ref={playerContainerRef}
+              className="bg-academic-paper border border-academic-border rounded-xl overflow-hidden shadow-academic-sm"
+            >
+              {/* Player Header Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-academic-ivory border-b border-academic-borderSubtle text-xs">
+                <div className="flex items-center gap-2 font-mono text-academic-ink">
+                  <Video className="w-4 h-4 text-academic-forest" />
+                  <span className="font-semibold">
+                    {activeTab === 'summary_video' ? 'Concise Summary Briefing' : 'Multi-Scene Lesson Lecture'}
                   </span>
-                  <p className="text-sm text-academic-ink font-serif leading-relaxed whitespace-pre-line">
-                    {scriptData.narration_script || 'Lecture narration transcript is being prepared.'}
-                  </p>
+                  {scenes.length > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-academic-paper border border-academic-border text-[10px]">
+                      {scenes.length} Scenes
+                    </span>
+                  )}
                 </div>
-              </div>
-            )}
-
-            {/* Video Controls & Speed Bar */}
-            <div className="p-4 bg-academic-ivory border-t border-academic-border flex flex-wrap items-center justify-between gap-4 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-academic-graphite text-[11px]">Playback Speed:</span>
-                {[0.75, 1.0, 1.25, 1.5, 2.0].map((s) => (
+                {videoUrl && (
                   <button
-                    key={s}
-                    onClick={() => handleSpeedChange(s)}
-                    className={`px-2 py-1 rounded text-xs font-mono transition-all ${
-                      playbackSpeed === s
-                        ? 'bg-academic-forest text-white font-bold shadow-academic-sm'
-                        : 'bg-academic-paper text-academic-graphite border border-academic-border hover:text-academic-ink'
-                    }`}
+                    type="button"
+                    onClick={() => {
+                      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+                      setIsSpeaking(false);
+                      setInteractiveMode(!interactiveMode);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-mono border border-academic-border bg-academic-paper hover:border-academic-forest rounded text-academic-forest"
                   >
-                    {s}x
+                    {interactiveMode ? 'Switch to MP4 Video Player' : 'Switch to Interactive Slide Mode'}
                   </button>
-                ))}
+                )}
               </div>
 
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => setSubtitlesEnabled(!subtitlesEnabled)}
-                  className={`px-2.5 py-1 rounded text-xs font-mono border transition-all ${
-                    subtitlesEnabled
-                      ? 'bg-academic-paper border-academic-forest text-academic-forest font-semibold'
-                      : 'bg-academic-paper border-academic-border text-academic-graphite'
-                  }`}
-                >
-                  Subtitles: {subtitlesEnabled ? 'ON' : 'OFF'}
-                </button>
-                <span className="font-mono text-academic-muted text-[11px]">
-                  {Math.floor(currentTime / 60)}:{('0' + Math.floor(currentTime % 60)).slice(-2)} / {Math.floor(videoDuration / 60)}:{('0' + Math.floor(videoDuration % 60)).slice(-2)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Chapter Outline & Concepts */}
-          <div className="p-6 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
-            <h3 className="font-editorial text-lg font-bold text-academic-ink mb-4">
-              Lecture Concepts & Chapter Markers
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {scriptData.concepts?.map((c: any, idx: number) => (
-                <div key={idx} className="p-3 bg-academic-ivory border border-academic-borderSubtle rounded text-xs">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="font-mono text-[10px] text-academic-forest font-semibold">Concept 0{idx + 1}</span>
-                    <span className="font-mono text-[10px] text-academic-muted">Timestamp: {idx * 60}s</span>
-                  </div>
-                  <h4 className="font-bold text-academic-ink">{c.title}</h4>
-                  <p className="text-academic-graphite mt-1 text-[11px] leading-relaxed">{c.definition}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 2: SUMMARY VIDEO */}
-      {activeTab === 'summary_video' && (
-        <div className="space-y-6">
-          <div className="bg-academic-paper border border-academic-border rounded-lg overflow-hidden shadow-academic-md">
-            {summaryVideoUrl && !summaryVideoError ? (
-              <div className="relative aspect-video bg-black flex items-center justify-center">
-                <video
-                  src={summaryVideoUrl}
-                  controls
-                  onError={() => setSummaryVideoError(true)}
-                  className="w-full h-full object-contain"
-                >
-                  Your browser does not support the video tag.
-                </video>
-              </div>
-            ) : (
-              <div className="p-8 bg-academic-ivory space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-5 h-5 text-academic-orange" />
-                    <h3 className="font-editorial text-xl font-bold text-academic-ink">
-                      Executive Recap & Chapter Cards
-                    </h3>
-                  </div>
-                  <button
-                    onClick={() => handleToggleSpeech(scriptData.summary || section?.title || '')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-academic-paper border border-academic-border rounded text-xs font-semibold text-academic-ink hover:border-academic-forest"
+              {/* Player Canvas */}
+              {!interactiveMode && videoUrl ? (
+                <div className="bg-black relative">
+                  <video
+                    ref={videoRef}
+                    key={videoUrl}
+                    src={videoUrl}
+                    className="w-full aspect-video max-h-[480px]"
+                    onLoadedMetadata={(e) => {
+                      const vid = e.currentTarget;
+                      setVideoDuration(vid.duration || 180);
+                      durationRef.current = vid.duration || 180;
+                      vid.playbackRate = playbackSpeed;
+                      vid.volume = volume;
+                    }}
+                    onTimeUpdate={(e) => {
+                      const vid = e.currentTarget;
+                      setCurrentTime(vid.currentTime);
+                      currentTimeRef.current = vid.currentTime;
+                      const pct = Math.min(100, Math.round((vid.currentTime / Math.max(1, vid.duration || 180)) * 100));
+                      if (pct > watchPercentage) setWatchPercentage(pct);
+                    }}
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onEnded={() => {
+                      setIsPlaying(false);
+                      saveExplicitProgress(durationRef.current, durationRef.current);
+                    }}
+                    onError={() => setInteractiveMode(true)}
+                    crossOrigin="anonymous"
                   >
-                    <Volume2 className="w-3.5 h-3.5 text-academic-orange" />
-                    <span>{isSpeaking ? 'Stop Recap Audio' : 'Listen to Recap'}</span>
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {(scriptData.learning_objectives || ['Core Principles', 'Mathematical Formulations', 'Exam Applications']).slice(0, 3).map((obj: string, i: number) => (
-                    <div key={i} className="p-4 bg-academic-paper border border-academic-border rounded text-xs">
-                      <span className="text-[10px] font-mono text-academic-orange font-bold uppercase block mb-1">
-                        Key Takeaway 0{i + 1}
-                      </span>
-                      <p className="font-medium text-academic-ink leading-relaxed">{obj}</p>
+                    {vttUrl && <track kind="subtitles" src={vttUrl} srcLang="en" label="English Captions" default />}
+                  </video>
+
+                  {/* Custom Video Control Deck */}
+                  <div className="bg-[#181E1B] text-white px-4 py-3 space-y-2">
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, videoDuration)}
+                      step={0.5}
+                      value={currentTime}
+                      onChange={(e) => handleSeek(parseFloat(e.target.value))}
+                      className="w-full accent-[#245B49] cursor-pointer h-1.5"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={handlePlayPauseVideo}
+                          className="p-1.5 rounded bg-[#245B49] hover:bg-[#1b4537] text-white"
+                          title={isPlaying ? 'Pause' : 'Play'}
+                        >
+                          {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                        </button>
+                        <span>
+                          {formatClock(currentTime)} / {formatClock(videoDuration)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextM = !muted;
+                              setMuted(nextM);
+                              if (videoRef.current) videoRef.current.muted = nextM;
+                            }}
+                            title="Mute / Unmute"
+                          >
+                            {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                          </button>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={muted ? 0 : volume}
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value);
+                              setVolume(v);
+                              setMuted(v === 0);
+                              if (videoRef.current) {
+                                videoRef.current.volume = v;
+                                videoRef.current.muted = v === 0;
+                              }
+                            }}
+                            className="w-16 accent-[#91B99D]"
+                          />
+                        </div>
+
+                        <select
+                          value={playbackSpeed}
+                          onChange={(e) => {
+                            const rate = parseFloat(e.target.value);
+                            setPlaybackSpeed(rate);
+                            if (videoRef.current) videoRef.current.playbackRate = rate;
+                          }}
+                          className="bg-[#252E29] text-white px-2 py-1 rounded border border-white/15 text-xs"
+                        >
+                          {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                            <option key={r} value={r}>
+                              {r}x
+                            </option>
+                          ))}
+                        </select>
+
+                        {vttUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setSubtitlesEnabled(!subtitlesEnabled)}
+                            className={`px-2 py-1 rounded border text-[11px] inline-flex items-center gap-1 ${
+                              subtitlesEnabled
+                                ? 'bg-[#245B49] border-[#91B99D] text-white'
+                                : 'bg-transparent border-white/20 text-neutral-300'
+                            }`}
+                          >
+                            <Captions className="w-3.5 h-3.5" /> CC
+                          </button>
+                        )}
+
+                        <button type="button" onClick={toggleFullscreen} title="Fullscreen">
+                          <Maximize2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                  ))}
+                  </div>
                 </div>
+              ) : (
+                /* Interactive Multi-Scene Slide + Browser Narration Player */
+                <div className="p-6 bg-academic-ivory space-y-5">
+                  <div className="flex items-center justify-between text-xs font-mono text-academic-forest">
+                    <span>
+                      INTERACTIVE MULTI-SCENE SLIDE {scenes.length ? activeSceneIdx + 1 : 1} /{' '}
+                      {Math.max(1, scenes.length)}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-academic-paper border border-academic-border">
+                      {currentScene?.visual_type || 'Lecture'}
+                    </span>
+                  </div>
+
+                  {currentScene?.slide_url ? (
+                    <div className="rounded-lg overflow-hidden border border-academic-border bg-white shadow-academic-sm">
+                      <img
+                        src={resolveApiUrl(currentScene.slide_url)}
+                        alt={currentScene.title}
+                        className="w-full h-auto object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <div className="p-6 rounded-xl bg-academic-paper border border-academic-border space-y-4 min-h-[260px]">
+                      <div>
+                        <span className="text-[10px] font-mono uppercase text-academic-orange font-bold">
+                          {currentScene?.subtitle || section.title}
+                        </span>
+                        <h3 className="font-editorial text-2xl font-bold text-academic-ink mt-1">
+                          {currentScene?.title || section.title}
+                        </h3>
+                      </div>
+                      <ul className="space-y-2 text-sm text-academic-ink list-disc pl-5">
+                        {(currentScene?.bullets || [scriptData.short_summary || scriptData.summary || section.title]).map(
+                          (b: string, i: number) => (
+                            <li key={i}>{b}</li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  )}
+
+                  {currentScene?.narration && (
+                    <div className="p-3.5 rounded-lg bg-academic-paper border border-academic-borderSubtle text-xs text-academic-graphite leading-relaxed">
+                      <strong className="text-academic-forest font-mono uppercase text-[10px] mr-2">Narration:</strong>
+                      {currentScene.narration}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={activeSceneIdx === 0}
+                        onClick={() => handleSceneClick(activeSceneIdx - 1)}
+                        className="px-3 py-1.5 text-xs font-mono border border-academic-border bg-academic-paper rounded disabled:opacity-40"
+                      >
+                        Prev Scene
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isSpeaking) {
+                            window.speechSynthesis?.cancel();
+                            setIsSpeaking(false);
+                          } else {
+                            speakScene(activeSceneIdx);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 bg-academic-forest text-white text-xs font-semibold rounded"
+                      >
+                        {isSpeaking ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        {isSpeaking ? 'Stop Audio' : 'Narrate Scene'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={activeSceneIdx >= scenes.length - 1}
+                        onClick={() => handleSceneClick(activeSceneIdx + 1)}
+                        className="px-3 py-1.5 text-xs font-mono border border-academic-border bg-academic-paper rounded disabled:opacity-40"
+                      >
+                        Next Scene
+                      </button>
+                    </div>
+
+                    <select
+                      value={playbackSpeed}
+                      onChange={(e) => setPlaybackSpeed(parseFloat(e.target.value))}
+                      className="px-2.5 py-1.5 text-xs font-mono border border-academic-border bg-academic-paper rounded"
+                    >
+                      {[0.75, 1, 1.25, 1.5].map((r) => (
+                        <option key={r} value={r}>
+                          Speed: {r}x
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom Watch Progress Strip */}
+              <div className="px-4 py-3 bg-academic-ivory border-t border-academic-borderSubtle flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-3">
+                  <span className="font-mono text-academic-graphite">
+                    Lecture Watch Progress: <strong className="text-academic-forest">{watchPercentage}%</strong>
+                  </span>
+                  {progressSavedMsg && <span className="text-emerald-700 font-mono">{progressSavedMsg}</span>}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => saveExplicitProgress(durationRef.current, durationRef.current)}
+                  className="px-3 py-1.5 text-[11px] font-mono bg-academic-paper border border-academic-border hover:border-academic-forest rounded text-academic-forest font-semibold"
+                >
+                  Save &amp; Mark Lecture Complete
+                </button>
               </div>
-            )}
+            </div>
           </div>
 
-          <div className="p-6 bg-academic-paper border border-academic-border rounded-lg">
-            <h3 className="font-editorial text-lg font-bold text-academic-ink mb-2">
-              Key Takeaway Summary
+          {/* Right Sidebar: Scene Index / Jump Timeline */}
+          <div className="lg:col-span-4 space-y-3">
+            <h3 className="text-xs font-mono uppercase tracking-wider font-bold text-academic-muted flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-academic-forest" /> Lecture Scene Chapters ({scenes.length || 1})
             </h3>
-            <p className="text-xs text-academic-graphite leading-relaxed whitespace-pre-line font-serif">
-              {scriptData.summary || 'Summary recap of theoretical foundations and practical applications.'}
-            </p>
+            <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+              {scenes.length > 0 ? (
+                scenes.map((sc, idx) => {
+                  const isCurr = idx === activeSceneIdx;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleSceneClick(idx)}
+                      className={`w-full text-left p-3 rounded-lg border transition-all ${
+                        isCurr
+                          ? 'bg-academic-paper border-academic-forest ring-1 ring-academic-forest'
+                          : 'bg-academic-paper border-academic-border hover:border-academic-forest/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-mono text-academic-muted mb-1">
+                        <span className="text-academic-forest font-bold">
+                          SCENE {sc.scene_number || idx + 1} • {sc.visual_type?.toUpperCase()}
+                        </span>
+                        <span>{formatClock(sc.start_sec || 0)}</span>
+                      </div>
+                      <p className="text-xs font-semibold text-academic-ink line-clamp-2">{sc.title}</p>
+                    </button>
+                  );
+                })
+              ) : (
+                <div className="p-4 rounded-lg bg-academic-paper border border-academic-border text-xs text-academic-graphite">
+                  {scriptData.summary || 'Complete chapter overview available inside the Chapter Notes tab.'}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* TAB 3: SMART NOTES (PDF PREVIEW & DOCX DOWNLOAD) */}
+      {/* TAB 3: STRUCTURED CHAPTER NOTES & HIERARCHICAL LESSON READER */}
       {activeTab === 'notes' && (
         <div className="space-y-6">
-          <div className="p-4 bg-academic-paper border border-academic-border rounded-lg flex flex-wrap items-center justify-between gap-4">
+          {/* Export Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4 bg-academic-paper border border-academic-border rounded-lg">
             <div>
               <h3 className="font-editorial text-lg font-bold text-academic-ink">
-                Verified Academic Notes (ReportLab & python-docx)
+                Comprehensive University Chapter Study Guide
               </h3>
-              <p className="text-xs text-academic-graphite mt-0.5">
-                Formatted with university typography, headers, footers, definitions, formulas, and revision checklist.
+              <p className="text-xs font-mono text-academic-muted">
+                {section.word_count || scriptData.word_count || 0} Words • {lessons.length || concepts.length} Structured Units
               </p>
             </div>
-
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               {pdfUrl && (
                 <a
                   href={pdfUrl}
-                  download
-                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded shadow-academic-sm transition-all"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded"
                 >
                   <Download className="w-3.5 h-3.5" /> Download PDF Notes
                 </a>
@@ -582,322 +886,758 @@ export const SectionLearningPortal: React.FC = () => {
               {docxUrl && (
                 <a
                   href={docxUrl}
-                  download
-                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-academic-paper border border-academic-border text-academic-ink text-xs font-semibold rounded shadow-academic-sm hover:border-academic-forest transition-all"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-academic-border bg-academic-ivory hover:border-academic-forest text-academic-ink text-xs font-semibold rounded"
                 >
-                  <Download className="w-3.5 h-3.5 text-academic-orange" /> Download DOCX Notes
+                  <FileText className="w-3.5 h-3.5" /> Download DOCX
                 </a>
               )}
             </div>
           </div>
 
-          {/* Structured Editorial Smart Notes Reader */}
-          <div className="p-6 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm space-y-5">
-            <div>
-              <span className="text-[10px] font-mono uppercase text-academic-forest font-bold">
-                Structured Academic Study Guide
-              </span>
-              <h4 className="font-editorial text-xl font-bold text-academic-ink mt-1">
-                {section?.title}
-              </h4>
-            </div>
-
-            {scriptData.learning_objectives && (
-              <div className="space-y-1.5">
-                <h5 className="text-xs font-mono uppercase font-bold text-academic-ink">Learning Objectives</h5>
-                <ul className="list-disc pl-5 text-xs text-academic-graphite space-y-1">
-                  {scriptData.learning_objectives.map((obj: string, i: number) => (
-                    <li key={i}>{obj}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {scriptData.concepts && scriptData.concepts.map((c: any, idx: number) => (
-              <div key={idx} className="p-4 bg-academic-ivory border border-academic-borderSubtle rounded space-y-2 text-xs">
-                <h5 className="font-editorial text-base font-bold text-academic-forest">{c.title}</h5>
-                <p className="text-academic-ink"><strong>Definition:</strong> {c.definition}</p>
-                <p className="text-academic-graphite leading-relaxed">{c.explanation}</p>
-                {c.formula && (
-                  <pre className="p-2.5 bg-academic-paper border border-academic-border rounded font-mono text-[11px] text-academic-orange overflow-x-auto">
-                    {c.formula}
-                  </pre>
-                )}
-                {c.code_example && (
-                  <pre className="p-2.5 bg-academic-paper border border-academic-border rounded font-mono text-[11px] text-academic-ink overflow-x-auto">
-                    {c.code_example}
-                  </pre>
-                )}
-                {c.practical_example && (
-                  <p className="text-[11px] text-academic-muted"><strong>Application:</strong> {c.practical_example}</p>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {/* In-Browser PDF Preview */}
-          <div className="bg-academic-paper border border-academic-border rounded-lg overflow-hidden h-[650px] shadow-academic-sm">
-            {pdfUrl ? (
-              <iframe
-                src={`${pdfUrl}?inline=true#toolbar=0`}
-                title="Smart Notes PDF Preview"
-                className="w-full h-full border-none"
-              />
-            ) : (
-              <div className="h-full flex items-center justify-center text-xs text-academic-graphite">
-                PDF notes preview unavailable.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: SECTION QUIZ */}
-      {activeTab === 'quiz' && (
-        <div className="space-y-6 max-w-3xl mx-auto">
-          <div className="p-4 bg-academic-paper border border-academic-border rounded-lg flex items-center justify-between">
-            <div>
-              <h3 className="font-editorial text-xl font-bold text-academic-ink">
-                Section Diagnostic Assessment
-              </h3>
-              <p className="text-xs text-academic-graphite mt-0.5">
-                Passing requirement: 70% • Spans MCQ, True/False, Fill in blanks, and Short Answer.
-              </p>
-            </div>
-            {quizSubmitted && (
-              <button
-                onClick={() => {
-                  setQuizSubmitted(false);
-                  setQuizResult(null);
-                  setQuizAnswers({});
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 bg-academic-ivory border border-academic-border rounded text-xs text-academic-ink hover:text-academic-forest"
-              >
-                <RotateCcw className="w-3.5 h-3.5" /> Retry Quiz
-              </button>
-            )}
-          </div>
-
-          {/* Results Screen if submitted */}
-          {quizSubmitted && quizResult && (
-            <div className={`p-6 border rounded-lg shadow-academic-md space-y-4 ${quizResult.passed ? 'bg-academic-sage/30 border-academic-forest' : 'bg-red-50/60 dark:bg-red-950/20 border-red-300 dark:border-red-800'}`}>
-              <div className="flex items-center gap-3">
-                {quizResult.passed ? (
-                  <CheckCircle2 className="w-8 h-8 text-academic-forest" />
-                ) : (
-                  <AlertCircle className="w-8 h-8 text-red-600" />
-                )}
-                <div>
-                  <h4 className="font-editorial text-xl font-bold text-academic-ink">
-                    Assessment {quizResult.passed ? 'Passed!' : 'Not Passed'}
+          {/* Learning Objectives & Introduction */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-8 space-y-6">
+              {scriptData.introduction && (
+                <div className="p-6 bg-academic-paper border border-academic-border rounded-lg space-y-2">
+                  <h4 className="text-xs font-mono uppercase tracking-wider text-academic-forest font-bold">
+                    Chapter Introduction &amp; Scope
                   </h4>
-                  <p className="text-xs text-academic-graphite font-mono">
-                    Your Score: {quizResult.score}% (Pass threshold: {quiz?.pass_percentage || 70}%)
-                  </p>
-                </div>
-              </div>
-
-              <p className="text-xs text-academic-ink leading-relaxed">{quizResult.feedback_message}</p>
-
-              {quizResult.unlocked_next_section && (
-                <div className="p-3 bg-academic-paper border border-academic-forest rounded text-xs text-academic-forest font-semibold flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4" /> Next Course Module Unlocked!
+                  <AcademicMarkdown content={scriptData.introduction} />
                 </div>
               )}
-            </div>
-          )}
 
-          {/* Questions List */}
-          <div className="space-y-4">
-            {quiz?.questions?.map((q: any, idx: number) => {
-              const resultInfo = quizResult?.question_results?.find((r: any) => r.question_id === q.id);
-
-              return (
-                <div
-                  key={q.id}
-                  className={`p-5 bg-academic-paper border rounded-lg shadow-academic-sm ${
-                    resultInfo ? (resultInfo.is_correct ? 'border-academic-forest' : 'border-red-300 dark:border-red-800') : 'border-academic-border'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[11px] font-mono text-academic-muted mb-2">
-                    <span className="uppercase font-semibold text-academic-forest">
-                      Question 0{idx + 1} • {q.question_type.toUpperCase()}
-                    </span>
-                    <span>Bloom's: {q.bloom_level} • Importance: {q.exam_importance}/10</span>
-                  </div>
-
-                  <p className="text-sm font-semibold text-academic-ink mb-4">
-                    {q.question_text}
-                  </p>
-
-                  {/* MCQ & True/False Options */}
-                  {(q.question_type === 'mcq' || q.question_type === 'true_false') && (
-                    <div className="space-y-2">
-                      {q.options?.map((opt: string) => (
-                        <label
-                          key={opt}
-                          className={`flex items-center gap-3 p-2.5 rounded-md border text-xs cursor-pointer transition-colors ${
-                            quizAnswers[q.id] === opt
-                              ? 'bg-academic-ivory border-academic-forest text-academic-forest font-semibold'
-                              : 'bg-academic-paper border-academic-borderSubtle text-academic-ink hover:bg-academic-ivory/50'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name={`q_${q.id}`}
-                            value={opt}
-                            disabled={quizSubmitted}
-                            checked={quizAnswers[q.id] === opt}
-                            onChange={() => setQuizAnswers({ ...quizAnswers, [q.id]: opt })}
-                            className="accent-academic-forest"
-                          />
-                          <span>{opt}</span>
-                        </label>
-                      ))}
+              {/* Hierarchical Lessons -> Topics */}
+              {lessons.length > 0 ? (
+                lessons.map((lsn, lIdx) => (
+                  <div
+                    key={lIdx}
+                    className="p-6 bg-academic-paper border border-academic-border rounded-xl space-y-5 shadow-academic-sm"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-academic-borderSubtle pb-3">
+                      <div>
+                        <span className="text-[10px] font-mono uppercase text-academic-orange font-bold">
+                          Lesson {lsn.lesson_number || lIdx + 1}
+                        </span>
+                        <h4 className="font-editorial text-xl font-bold text-academic-ink mt-0.5">
+                          {lsn.lesson_title}
+                        </h4>
+                        {lsn.lesson_overview && (
+                          <p className="text-xs text-academic-graphite mt-1">{lsn.lesson_overview}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLessonScope(lsn.lesson_title);
+                          setActiveTab('ask');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-mono border border-academic-border bg-academic-ivory hover:border-academic-forest text-academic-forest rounded"
+                      >
+                        <MessageSquare className="w-3 h-3" /> Ask AI Tutor About This Lesson
+                      </button>
                     </div>
-                  )}
 
-                  {/* Fill in the blanks */}
-                  {q.question_type === 'fill_blank' && (
-                    <input
-                      type="text"
-                      disabled={quizSubmitted}
-                      value={quizAnswers[q.id] || ''}
-                      onChange={(e) => setQuizAnswers({ ...quizAnswers, [q.id]: e.target.value })}
-                      placeholder="Type your answer here..."
-                      className="w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded text-xs text-academic-ink focus:outline-none focus:ring-1 focus:ring-academic-forest"
-                    />
-                  )}
+                    <div className="space-y-5">
+                      {(lsn.topics || []).map((tp: any, tIdx: number) => (
+                        <div key={tIdx} className="space-y-3 pl-4 border-l-2 border-academic-forest/50">
+                          <h5 className="font-editorial text-lg font-semibold text-academic-ink">
+                            {lIdx + 1}.{tIdx + 1} {tp.topic_title}
+                          </h5>
 
-                  {/* Short Answer */}
-                  {q.question_type === 'short_answer' && (
-                    <textarea
-                      rows={4}
-                      disabled={quizSubmitted}
-                      value={quizAnswers[q.id] || ''}
-                      onChange={(e) => setQuizAnswers({ ...quizAnswers, [q.id]: e.target.value })}
-                      placeholder="Provide a thorough, mathematically and conceptually rigorous explanation..."
-                      className="w-full px-3 py-2 bg-academic-ivory border border-academic-border rounded text-xs text-academic-ink font-serif focus:outline-none focus:ring-1 focus:ring-academic-forest"
-                    />
-                  )}
+                          {tp.definition && (
+                            <div className="p-3.5 rounded-lg bg-academic-sage/35 border border-academic-forest/20 text-xs text-academic-ink">
+                              <strong className="font-mono uppercase text-academic-forest mr-1.5">Definition:</strong>
+                              {tp.definition}
+                            </div>
+                          )}
 
-                  {/* Post-submission Review details */}
-                  {resultInfo && (
-                    <div className="mt-4 pt-3 border-t border-academic-borderSubtle text-xs space-y-1">
-                      <p className={`font-semibold ${resultInfo.is_correct ? 'text-academic-forest' : 'text-red-600'}`}>
-                        {resultInfo.is_correct ? '✓ Correct Response' : '✗ Incorrect Response'} ({resultInfo.points_awarded} pts)
-                      </p>
-                      <p className="text-academic-graphite text-[11px] leading-relaxed">
-                        <strong>Explanation:</strong> {resultInfo.explanation}
-                      </p>
-                      {resultInfo.correct_answer && (
-                        <p className="text-[11px] text-academic-muted font-mono">
-                          Official Key: {resultInfo.correct_answer}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                          {tp.detailed_explanation && <AcademicMarkdown content={tp.detailed_explanation} />}
 
-          {!quizSubmitted && (
-            <div className="flex justify-end pt-4">
-              <button
-                onClick={handleSubmitQuiz}
-                disabled={submittingQuiz || !quiz?.questions?.length}
-                className="px-6 py-2.5 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded shadow-academic-sm disabled:opacity-50 transition-all"
-              >
-                {submittingQuiz ? 'Evaluating Academic Responses...' : 'Submit Assessment Answers'}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                          {Array.isArray(tp.step_by_step) && tp.step_by_step.length > 0 && (
+                            <div className="p-3.5 rounded-lg bg-academic-ivory border border-academic-borderSubtle space-y-1.5">
+                              <span className="text-[10px] font-mono uppercase text-academic-muted font-bold block">
+                                Step-by-Step Analysis
+                              </span>
+                              <ol className="list-decimal pl-5 space-y-1 text-xs text-academic-ink">
+                                {tp.step_by_step.map((step: string, si: number) => (
+                                  <li key={si}>{step}</li>
+                                ))}
+                              </ol>
+                            </div>
+                          )}
 
-      {/* TAB 5: ASK ANYTHING (AI RAG LEARNING ASSISTANT) */}
-      {activeTab === 'ask' && (
-        <div className="bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm overflow-hidden flex flex-col h-[650px] max-w-4xl mx-auto">
-          <div className="p-4 px-6 border-b border-academic-border bg-academic-ivory flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-academic-forest" />
-              <div>
-                <h3 className="font-editorial text-sm font-bold text-academic-ink">
-                  Ask Anything — Course Tutor (RAG Grounded)
-                </h3>
-                <p className="text-[10px] text-academic-graphite font-mono">
-                  Grounded in section lectures & reference documents • Cites course materials
-                </p>
-              </div>
-            </div>
-          </div>
+                          {(tp.technical_detail || tp.formula || tp.code_example) && (
+                            <div className="p-3.5 rounded-lg bg-[#1B221F] text-[#E6ECE7] font-code text-xs overflow-x-auto whitespace-pre-wrap">
+                              {tp.technical_detail || tp.formula || tp.code_example}
+                            </div>
+                          )}
 
-          <div className="flex-1 p-6 overflow-y-auto space-y-4">
-            {chatMessages.map((m, idx) => (
-              <div
-                key={idx}
-                className={`flex gap-3 text-xs leading-relaxed ${
-                  m.role === 'user' ? 'justify-end' : 'justify-start'
-                }`}
-              >
-                {m.role === 'assistant' && (
-                  <div className="w-7 h-7 rounded bg-academic-forest text-white font-editorial font-bold flex items-center justify-center shrink-0 text-xs">
-                    E
-                  </div>
-                )}
-                <div
-                  className={`p-4 rounded-lg max-w-2xl whitespace-pre-line ${
-                    m.role === 'user'
-                      ? 'bg-academic-forest text-white shadow-academic-sm'
-                      : 'bg-academic-ivory border border-academic-border text-academic-ink font-serif'
-                  }`}
-                >
-                  {m.content}
+                          {tp.worked_example && (
+                            <div className="p-3.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800 text-xs text-academic-ink">
+                              <strong className="font-mono uppercase text-academic-orange block mb-1">
+                                Worked Example
+                              </strong>
+                              <AcademicMarkdown content={tp.worked_example} />
+                            </div>
+                          )}
 
-                  {m.sources && m.sources.length > 0 && (
-                    <div className="mt-3 pt-2 border-t border-academic-borderSubtle text-[10px] font-mono text-academic-muted space-y-1">
-                      <span className="font-bold uppercase text-academic-forest block">Academic Citations:</span>
-                      {m.sources.map((s: any, sIdx: number) => (
-                        <div key={sIdx} className="truncate">
-                          • {s.source} {s.preview ? `— "${s.preview.slice(0, 60)}..."` : ''}
+                          {tp.practical_application && (
+                            <p className="text-xs text-academic-graphite">
+                              <strong className="text-academic-ink">Practical Application:</strong> {tp.practical_application}
+                            </p>
+                          )}
                         </div>
                       ))}
                     </div>
+                  </div>
+                ))
+              ) : (
+                concepts.map((c, idx) => (
+                  <div key={idx} className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-2">
+                    <h4 className="font-editorial text-lg font-bold text-academic-ink">{c.title}</h4>
+                    {c.definition && (
+                      <div className="p-3 rounded bg-academic-ivory border border-academic-border text-xs">
+                        <strong>Definition:</strong> {c.definition}
+                      </div>
+                    )}
+                    <AcademicMarkdown content={c.detailed_explanation || c.explanation} />
+                    {(c.formula || c.code_example) && (
+                      <pre className="p-3 rounded bg-[#1B221F] text-[#E6ECE7] font-code text-xs overflow-x-auto">
+                        {c.formula || c.code_example}
+                      </pre>
+                    )}
+                    {c.practical_example && (
+                      <p className="text-xs text-academic-graphite">
+                        <strong>Worked Example:</strong> {c.practical_example}
+                      </p>
+                    )}
+                  </div>
+                ))
+              )}
+
+              {/* Practice Questions with Self-Check Hints */}
+              {Array.isArray(scriptData.practice_questions) && scriptData.practice_questions.length > 0 && (
+                <div className="p-6 bg-academic-paper border border-academic-border rounded-lg space-y-4">
+                  <h4 className="font-editorial text-lg font-bold text-academic-ink flex items-center gap-2">
+                    <Lightbulb className="w-4 h-4 text-academic-orange" /> Self-Check Practice Questions
+                  </h4>
+                  <div className="space-y-3">
+                    {scriptData.practice_questions.map((pq: any, i: number) => (
+                      <div key={i} className="p-4 rounded-lg bg-academic-ivory border border-academic-borderSubtle space-y-2">
+                        <p className="text-sm font-medium text-academic-ink">
+                          Q{i + 1}. {typeof pq === 'string' ? pq : pq.question}
+                        </p>
+                        {typeof pq === 'object' && (pq.hint || pq.answer_outline) && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => setRevealedHints((prev) => ({ ...prev, [i]: !prev[i] }))}
+                              className="text-xs font-mono text-academic-forest hover:underline"
+                            >
+                              {revealedHints[i] ? 'Hide Hint & Answer Outline' : 'Show Hint & Answer Outline'}
+                            </button>
+                            {revealedHints[i] && (
+                              <div className="mt-2 p-3 rounded bg-academic-paper border border-academic-border text-xs space-y-1 text-academic-graphite">
+                                {pq.hint && (
+                                  <p>
+                                    <strong>Hint:</strong> {pq.hint}
+                                  </p>
+                                )}
+                                {pq.answer_outline && (
+                                  <p>
+                                    <strong>Answer Outline:</strong> {pq.answer_outline}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right Column: Objectives, Key Takeaways, Summary, References */}
+            <div className="lg:col-span-4 space-y-4">
+              {Array.isArray(scriptData.learning_objectives) && scriptData.learning_objectives.length > 0 && (
+                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-2">
+                  <h4 className="text-xs font-mono uppercase tracking-wider text-academic-forest font-bold">
+                    Learning Objectives
+                  </h4>
+                  <ul className="list-disc pl-4 space-y-1.5 text-xs text-academic-ink">
+                    {scriptData.learning_objectives.map((o: string, i: number) => (
+                      <li key={i}>{o}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {Array.isArray(scriptData.important_points) && scriptData.important_points.length > 0 && (
+                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-2">
+                  <h4 className="text-xs font-mono uppercase tracking-wider text-academic-orange font-bold">
+                    High-Yield Exam Takeaways
+                  </h4>
+                  <ul className="list-disc pl-4 space-y-1.5 text-xs text-academic-graphite">
+                    {scriptData.important_points.map((pt: string, i: number) => (
+                      <li key={i}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {scriptData.summary && (
+                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-2">
+                  <h4 className="text-xs font-mono uppercase tracking-wider text-academic-ink font-bold">
+                    Chapter Summary
+                  </h4>
+                  <p className="text-xs text-academic-graphite leading-relaxed">{scriptData.summary}</p>
+                </div>
+              )}
+
+              {Array.isArray(scriptData.references) && scriptData.references.length > 0 && (
+                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-2">
+                  <h4 className="text-xs font-mono uppercase tracking-wider text-academic-muted font-bold">
+                    Academic References
+                  </h4>
+                  <ol className="list-decimal pl-4 space-y-1 text-[11px] text-academic-graphite">
+                    {scriptData.references.map((r: string, i: number) => (
+                      <li key={i}>{r}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: QUIZ ASSESSMENT WITH NAVIGATOR, TIMER, AUTOSAVE & REMEDIATION */}
+      {activeTab === 'quiz' && (
+        <div className="space-y-6">
+          {!quiz ? (
+            <div className="p-8 bg-academic-paper border border-academic-border rounded-lg text-center text-sm text-academic-graphite">
+              No assessment quiz has been published for this chapter yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Main Quiz Area */}
+              <div className="lg:col-span-8 space-y-5">
+                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-editorial text-xl font-bold text-academic-ink">{quiz.title}</h3>
+                    <p className="text-xs font-mono text-academic-muted mt-0.5">
+                      Pass Mark: {quiz.pass_percentage}% • {totalQCount} Questions • Draft Autosaved Locally
+                    </p>
+                  </div>
+                  {!quizResult && (
+                    <div
+                      className={`px-3 py-1.5 rounded font-mono text-xs font-bold border ${
+                        remainingSeconds < 120
+                          ? 'bg-red-50 text-red-700 border-red-200 animate-pulse'
+                          : 'bg-academic-ivory text-academic-forest border-academic-border'
+                      }`}
+                    >
+                      Time Left: {formatClock(remainingSeconds)}
+                    </div>
                   )}
                 </div>
+
+                {/* Results Banner */}
+                {quizResult && (
+                  <div
+                    className={`p-6 rounded-xl border space-y-4 ${
+                      quizResult.passed
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        {quizResult.passed ? (
+                          <CheckCircle2 className="w-6 h-6 text-emerald-600" />
+                        ) : (
+                          <AlertCircle className="w-6 h-6 text-academic-orange" />
+                        )}
+                        <div>
+                          <h4 className="font-editorial text-xl font-bold text-academic-ink">
+                            Score: {quizResult.score}% ({quizResult.passed ? 'PASSED' : 'NEEDS REVIEW'})
+                          </h4>
+                          <p className="text-xs text-academic-graphite mt-0.5">{quizResult.feedback_message}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuizResult(null);
+                          setQuizAnswers({});
+                          setRemainingSeconds((quiz.time_limit_minutes || 15) * 60);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-mono bg-academic-paper border border-academic-border hover:border-academic-forest rounded text-academic-ink"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Retake Assessment
+                      </button>
+                    </div>
+
+                    {/* Weak Concepts Remediation Trigger */}
+                    {Array.isArray(quizResult.weak_concepts) && quizResult.weak_concepts.length > 0 && (
+                      <div className="p-4 rounded-lg bg-academic-paper border border-academic-border space-y-2.5">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-academic-orange">
+                          <Sparkles className="w-4 h-4" />
+                          <span>
+                            Weak Concepts Detected (&lt; 50% mastery) — Launch Personalized Adaptive Remediation:
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {quizResult.weak_concepts.map((tag: string) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => setRemediationTarget({ concept: tag, sectionId: section.id })}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold transition-colors"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" /> Remediate: {tag.replace(/_/g, ' ')}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Questions List */}
+                <div className="space-y-4">
+                  {(quiz.questions || []).map((q: any, idx: number) => {
+                    const resRow = quizResult?.question_results?.find((r: any) => r.question_id === q.id);
+                    return (
+                      <div
+                        key={q.id}
+                        id={`quiz-q-${idx}`}
+                        className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-academic-muted">
+                          <span className="uppercase">
+                            Q{idx + 1} • {q.question_type.replace('_', ' ')} • {q.difficulty || 'medium'} •{' '}
+                            {q.marks || 1} mark{(q.marks || 1) > 1 ? 's' : ''}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-academic-ivory border border-academic-border text-academic-forest">
+                            {q.concept_tag || 'core'} • {q.bloom_level}
+                          </span>
+                        </div>
+
+                        <p className="text-sm font-medium text-academic-ink">{q.question_text}</p>
+
+                        {(q.question_type === 'mcq' || q.question_type === 'true_false') && (
+                          <div className="space-y-2">
+                            {(q.options || (q.question_type === 'true_false' ? ['True', 'False'] : [])).map(
+                              (opt: string, oIdx: number) => {
+                                const selected = quizAnswers[q.id] === opt;
+                                return (
+                                  <label
+                                    key={oIdx}
+                                    className={`flex items-center gap-2.5 p-2.5 rounded border text-xs cursor-pointer transition-all ${
+                                      selected
+                                        ? 'bg-academic-forest/10 border-academic-forest text-academic-ink font-medium'
+                                        : 'bg-academic-ivory border-academic-borderSubtle text-academic-graphite hover:border-academic-border'
+                                    }`}
+                                  >
+                                    <input
+                                      type="radio"
+                                      name={`q-${q.id}`}
+                                      value={opt}
+                                      checked={selected}
+                                      disabled={!!quizResult}
+                                      onChange={() => setQuizAnswers((prev) => ({ ...prev, [q.id]: opt }))}
+                                    />
+                                    <span>{opt}</span>
+                                  </label>
+                                );
+                              }
+                            )}
+                          </div>
+                        )}
+
+                        {q.question_type === 'fill_blank' && (
+                          <input
+                            type="text"
+                            disabled={!!quizResult}
+                            value={quizAnswers[q.id] || ''}
+                            onChange={(e) => setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                            placeholder="Type the exact missing term or phrase..."
+                            className="w-full px-3.5 py-2 bg-academic-ivory border border-academic-border rounded text-sm text-academic-ink"
+                          />
+                        )}
+
+                        {q.question_type === 'short_answer' && (
+                          <textarea
+                            rows={3}
+                            disabled={!!quizResult}
+                            value={quizAnswers[q.id] || ''}
+                            onChange={(e) => setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                            placeholder="Write a concise, rigorous explanation referencing core mechanisms..."
+                            className="w-full px-3.5 py-2 bg-academic-ivory border border-academic-border rounded text-sm text-academic-ink"
+                          />
+                        )}
+
+                        {resRow && (
+                          <div
+                            className={`p-3.5 rounded-lg border text-xs space-y-1.5 ${
+                              resRow.is_correct
+                                ? 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                                : 'bg-red-50/60 dark:bg-red-950/20 border-red-200 dark:border-red-800 text-red-900 dark:text-red-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between font-mono font-semibold">
+                              <span>{resRow.is_correct ? 'CORRECT' : 'INCORRECT'}</span>
+                              <span>+{resRow.marks_awarded ?? resRow.points_awarded} pts</span>
+                            </div>
+                            {!resRow.is_correct && resRow.correct_answer && (
+                              <p>
+                                <strong>Expected:</strong> {resRow.correct_answer}
+                              </p>
+                            )}
+                            {resRow.explanation && <p>{resRow.explanation}</p>}
+                            {resRow.video_timestamp_sec > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('main_video');
+                                  setTimeout(() => handleSeek(resRow.video_timestamp_sec), 250);
+                                }}
+                                className="text-academic-forest underline font-mono text-[11px]"
+                              >
+                                Jump to lecture timestamp ({formatClock(resRow.video_timestamp_sec)})
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {!quizResult && (
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmSubmit(true)}
+                      disabled={submittingQuiz}
+                      className="px-6 py-3 bg-academic-forest hover:bg-academic-forestHover text-white text-sm font-semibold rounded-lg shadow-academic-sm"
+                    >
+                      {submittingQuiz ? 'Evaluating Responses...' : 'Review & Submit Quiz'}
+                    </button>
+                  </div>
+                )}
               </div>
-            ))}
-            {chatLoading && (
-              <div className="flex gap-3 text-xs text-academic-graphite italic">
-                <div className="w-7 h-7 rounded bg-academic-forest text-white font-editorial font-bold flex items-center justify-center shrink-0 text-xs">
-                  E
+
+              {/* Right Navigator Card */}
+              <div className="lg:col-span-4 space-y-4 sticky top-4">
+                <div className="p-5 bg-academic-paper border border-academic-border rounded-lg space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-mono uppercase tracking-wider font-bold text-academic-muted">
+                      Question Navigator
+                    </h4>
+                    <span className="text-xs font-mono text-academic-forest font-bold">
+                      {answeredCount}/{totalQCount} Answered
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-2">
+                    {(quiz.questions || []).map((q: any, idx: number) => {
+                      const answered = Boolean(quizAnswers[q.id] && quizAnswers[q.id].trim().length > 0);
+                      const resRow = quizResult?.question_results?.find((r: any) => r.question_id === q.id);
+                      let cls = 'bg-academic-ivory border-academic-border text-academic-graphite';
+                      if (resRow) {
+                        cls = resRow.is_correct
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-red-600 border-red-600 text-white';
+                      } else if (answered) {
+                        cls = 'bg-academic-forest border-academic-forest text-white';
+                      }
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => document.getElementById(`quiz-q-${idx}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                          className={`py-2 rounded border text-xs font-mono font-bold transition-all ${cls}`}
+                        >
+                          {idx + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="p-3 bg-academic-ivory border border-academic-border rounded-lg">
-                  Searching section transcripts and reference notes...
+              </div>
+            </div>
+          )}
+
+          {/* Submit Confirmation Dialog */}
+          {confirmSubmit && (
+            <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+              <div className="bg-academic-paper border border-academic-border rounded-xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+                <h4 className="font-editorial text-xl font-bold text-academic-ink">Submit Quiz Assessment?</h4>
+                <p className="text-xs text-academic-graphite leading-relaxed">
+                  You have answered <strong>{answeredCount}</strong> of <strong>{totalQCount}</strong> questions.
+                  {answeredCount < totalQCount &&
+                    ' Unanswered questions will receive zero marks. Blank fill-in-the-blank questions do not award credit.'}
+                </p>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSubmit(false)}
+                    className="px-4 py-2 text-xs border border-academic-border rounded text-academic-graphite"
+                  >
+                    Continue Editing
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSubmitQuiz}
+                    className="px-4 py-2 text-xs font-semibold bg-academic-forest text-white rounded hover:bg-academic-forestHover"
+                  >
+                    Confirm &amp; Grade Quiz
+                  </button>
                 </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: PERSISTENT MULTI-TURN COURSE RAG AI TUTOR */}
+      {activeTab === 'ask' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Conversation Sessions Sidebar */}
+          <div className="lg:col-span-4 space-y-3 bg-academic-paper border border-academic-border rounded-xl p-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-mono uppercase tracking-wider font-bold text-academic-muted">
+                Tutor Sessions ({conversations.length})
+              </h4>
+              <button
+                type="button"
+                onClick={handleNewConversation}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-academic-forest text-white text-[11px] font-semibold rounded hover:bg-academic-forestHover"
+              >
+                <Plus className="w-3.5 h-3.5" /> New Chat
+              </button>
+            </div>
+
+            {lessonScope && (
+              <div className="p-2.5 rounded bg-academic-ivory border border-academic-border text-[11px] flex items-center justify-between">
+                <span className="text-academic-forest truncate">Lesson Focus: {lessonScope}</span>
+                <button type="button" onClick={() => setLessonScope('')} className="text-academic-muted hover:text-red-600 ml-2">
+                  Clear
+                </button>
               </div>
             )}
+
+            <div className="space-y-1.5 max-h-[420px] overflow-y-auto">
+              {conversations.length === 0 ? (
+                <p className="text-xs text-academic-graphite py-4 text-center">
+                  No saved conversations yet. Ask your first question below!
+                </p>
+              ) : (
+                conversations.map((conv) => (
+                  <div
+                    key={conv.id}
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border text-xs cursor-pointer ${
+                      activeConversationId === conv.id
+                        ? 'bg-academic-ivory border-academic-forest font-semibold text-academic-ink'
+                        : 'bg-academic-paper border-academic-borderSubtle text-academic-graphite hover:border-academic-border'
+                    }`}
+                    onClick={() => selectConversation(conv.id)}
+                  >
+                    <span className="truncate flex-1">{conv.title}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteConversation(conv.id);
+                      }}
+                      title="Delete conversation"
+                      className="text-academic-muted hover:text-red-600 p-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
 
-          <form onSubmit={handleSendChat} className="p-4 bg-academic-ivory border-t border-academic-border flex gap-3">
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Ask a clarifying question about this lecture or formula..."
-              className="flex-1 px-3 py-2 bg-academic-paper border border-academic-border rounded-md text-xs text-academic-ink focus:outline-none focus:ring-1 focus:ring-academic-forest"
-            />
-            <button
-              type="submit"
-              disabled={chatLoading || !chatInput.trim()}
-              className="px-4 py-2 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded-md shadow-academic-sm disabled:opacity-50 transition-all flex items-center gap-1.5"
+          {/* Chat Thread Workspace */}
+          <div className="lg:col-span-8 bg-academic-paper border border-academic-border rounded-xl flex flex-col h-[600px] overflow-hidden shadow-academic-sm">
+            <div className="px-5 py-3 border-b border-academic-border bg-academic-ivory flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-academic-forest" />
+                <span className="text-xs font-semibold text-academic-ink">
+                  EduAI Course Tutor — Grounded in {course?.title} &gt; Ch {section.section_number}
+                </span>
+              </div>
+              {chatMessages.length > 0 && activeConversationId && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteConversation(activeConversationId)}
+                  className="text-[11px] font-mono text-red-600 hover:underline"
+                >
+                  Clear Chat
+                </button>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {chatMessages.length === 0 ? (
+                <div className="py-8 text-center space-y-4">
+                  <p className="text-sm font-serif text-academic-graphite max-w-md mx-auto">
+                    Ask any conceptual question, request step-by-step worked examples, compare formulas, or ask follow-up clarifications on <strong>{section.title}</strong>.
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {[
+                      `Summarize the key principles in ${section.title}`,
+                      `Walk me through a concrete worked example for ${section.title}`,
+                      `What are the most common exam mistakes in ${section.title}?`,
+                    ].map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => sendChatMessage(q)}
+                        className="px-3 py-1.5 text-xs border border-academic-border bg-academic-ivory hover:border-academic-forest rounded-full text-academic-ink"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                chatMessages.map((msg, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[88%] min-w-0 overflow-hidden break-words rounded-xl p-4 ${
+                        msg.role === 'user'
+                          ? 'bg-academic-forest text-white text-sm'
+                          : 'bg-academic-ivory border border-academic-border text-academic-ink'
+                      }`}
+                    >
+                      {msg.role === 'user' ? (
+                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                      ) : (
+                        <div className="space-y-3">
+                          {msg.error && (
+                            <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+                              AI Connection Warning: {msg.error}
+                            </div>
+                          )}
+                          <AcademicMarkdown content={msg.content} />
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-academic-borderSubtle text-[10px] font-mono text-academic-muted">
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.retrieval_mode && (
+                                <span className="px-1.5 py-0.5 rounded bg-academic-paper border border-academic-border">
+                                  Retrieval: {msg.retrieval_mode}
+                                </span>
+                              )}
+                              {msg.provider && (
+                                <span className="px-1.5 py-0.5 rounded bg-academic-paper border border-academic-border">
+                                  Model: {msg.provider}/{msg.model}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(msg.content);
+                                  setCopiedMsgIdx(idx);
+                                  setTimeout(() => setCopiedMsgIdx(null), 1500);
+                                }}
+                                className="inline-flex items-center gap-1 hover:text-academic-forest"
+                              >
+                                {copiedMsgIdx === idx ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                {copiedMsgIdx === idx ? 'Copied' : 'Copy'}
+                              </button>
+                              {idx === chatMessages.length - 1 && idx > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const lastUser = [...chatMessages].reverse().find((m) => m.role === 'user');
+                                    if (lastUser) sendChatMessage(lastUser.content);
+                                  }}
+                                  className="inline-flex items-center gap-1 hover:text-academic-forest"
+                                >
+                                  <RotateCcw className="w-3 h-3" /> Retry
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {Array.isArray(msg.sources) && msg.sources.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {msg.sources.slice(0, 3).map((src: any, si: number) => (
+                                <span
+                                  key={si}
+                                  className="px-2 py-0.5 rounded bg-academic-paper border border-academic-border text-[10px] font-mono text-academic-forest"
+                                >
+                                  Source: {src.title || src.type}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+
+              {chatLoading && (
+                <div className="text-xs font-mono text-academic-forest animate-pulse">
+                  Retrieving course notes &amp; synthesizing academic response...
+                </div>
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendChatMessage();
+              }}
+              className="p-3 border-t border-academic-border bg-academic-ivory flex gap-2"
             >
-              <span>Ask</span>
-              <Send className="w-3.5 h-3.5" />
-            </button>
-          </form>
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Ask a doubt or follow-up question grounded in this chapter..."
+                className="flex-1 px-3.5 py-2 bg-academic-paper border border-academic-border rounded-lg text-sm text-academic-ink focus:outline-none focus:ring-1 focus:ring-academic-forest"
+              />
+              <button
+                type="submit"
+                disabled={chatLoading || !chatInput.trim()}
+                className="px-4 py-2 bg-academic-forest hover:bg-academic-forestHover text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Send className="w-4 h-4" /> Send
+              </button>
+            </form>
+          </div>
         </div>
+      )}
+
+      {/* Adaptive Remediation Modal triggered from Quiz Weak Concepts */}
+      {remediationTarget && (
+        <AdaptiveRemediationModal
+          conceptTag={remediationTarget.concept}
+          sectionId={remediationTarget.sectionId}
+          onClose={() => setRemediationTarget(null)}
+          onJumpToTimestamp={(sec) => {
+            setActiveTab('main_video');
+            setTimeout(() => handleSeek(sec), 250);
+          }}
+        />
       )}
     </div>
   );

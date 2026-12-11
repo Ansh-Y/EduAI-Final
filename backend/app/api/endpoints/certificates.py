@@ -41,7 +41,7 @@ def verify_certificate_public(code: str, db: Session = Depends(get_db)):
         "certificate_code": cert.certificate_code,
         "student_name": cert.student.full_name if cert.student else "Enrolled Student",
         "course_title": cert.course.title if cert.course else "Accredited University Course",
-        "institution_name": cert.course.institution.name if (cert.course and cert.course.institution) else "EduAI University",
+        "institution_name": cert.course.institution.name if (cert.course and cert.course.institution) else "Demo University",
         "issued_at": cert.issued_at,
         "verification_status": "Officially Verified & Accredited"
     }
@@ -59,7 +59,7 @@ def download_certificate_pdf(code: str, db: Session = Depends(get_db)):
         from app.services.certificate_generator import generate_certificate_pdf
         student_name = cert.student.full_name if cert.student else "Enrolled Student"
         course_title = cert.course.title if cert.course else "Accredited University Course"
-        inst_name = cert.course.institution.name if (cert.course and cert.course.institution) else "EduAI University"
+        inst_name = cert.course.institution.name if (cert.course and cert.course.institution) else "Demo University"
         generate_certificate_pdf(
             student_name=student_name,
             course_title=course_title,

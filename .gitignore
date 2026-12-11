@@ -32,6 +32,9 @@ ENV/
 # Database
 *.sqlite3
 *.db
+*.db-shm
+*.db-wal
+*.db.backup
 
 # Testing
 .coverage
@@ -50,14 +53,17 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-storage/media/
-storage/uploads/
-storage/certificates/
-storage/notes/
+storage/
+backend/storage/
 
 # OS
 .DS_Store
 *.pem
 .env
+.env.*
 !.env.example
 .vercel
+.neon
+EduAI_Blackbook_Final_AY_2026_27/
+EduAI_Final_Formatted/
+EduAI_Research_Paper/

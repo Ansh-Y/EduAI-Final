@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { api } from '../services/api';
+import { api, resolveApiUrl } from '../services/api';
 import {
   BarChart,
   Bar,
@@ -23,7 +23,7 @@ export const TeacherAnalyticsPage: React.FC = () => {
     setExporting(true);
     try {
       const token = localStorage.getItem('eduai_token');
-      const res = await fetch('/api/v1/analytics/export/csv', {
+      const res = await fetch(resolveApiUrl('/api/v1/analytics/export/csv'), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) throw new Error('Failed to export CSV');

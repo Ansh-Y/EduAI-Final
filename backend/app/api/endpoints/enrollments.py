@@ -13,26 +13,38 @@ def get_my_enrolled_courses(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    enrollments = db.query(Enrollment).filter(Enrollment.student_id == current_user.id).all()
+    enrollments = (
+        db.query(Enrollment)
+        .filter(Enrollment.student_id == current_user.id)
+        .order_by(Enrollment.enrolled_at.asc())
+        .all()
+    )
     results = []
+    seen_course_ids = set()
 
     for enr in enrollments:
         c = enr.course
-        if not c:
+        if not c or c.id in seen_course_ids:
             continue
+        seen_course_ids.add(c.id)
 
-        # Calculate overall progress percentage
+        # Calculate overall progress percentage (distinct sections, capped at 100%)
         total_sections = len(c.sections)
         if total_sections == 0:
             pct = 0.0
         else:
-            completed_sections = db.query(StudentProgress).filter(
-                StudentProgress.student_id == current_user.id,
-                StudentProgress.section_id.in_([s.id for s in c.sections]),
-                StudentProgress.video_watch_percentage >= 80.0,
-                StudentProgress.is_quiz_passed == True
-            ).count()
-            pct = round((completed_sections / total_sections) * 100.0, 1)
+            completed_sections = (
+                db.query(StudentProgress.section_id)
+                .filter(
+                    StudentProgress.student_id == current_user.id,
+                    StudentProgress.section_id.in_([s.id for s in c.sections]),
+                    StudentProgress.video_watch_percentage >= 80.0,
+                    StudentProgress.is_quiz_passed == True,
+                )
+                .distinct()
+                .count()
+            )
+            pct = min(100.0, round((completed_sections / total_sections) * 100.0, 1))
 
         results.append({
             "enrollment_id": enr.id,
@@ -59,6 +71,8 @@ def enroll_in_course(
     course = db.query(Course).filter(Course.id == course_id).first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
+    if current_user.role == "student" and not course.is_published:
+        raise HTTPException(status_code=403, detail="Cannot enroll in an unpublished course")
 
     existing = db.query(Enrollment).filter(
         Enrollment.student_id == current_user.id,

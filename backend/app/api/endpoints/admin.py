@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.config import settings
 from app.models.entities import Institution, Department, User, Course, Enrollment, AuditLog
 from app.api.deps import get_current_user, require_role
+from app.services.storage_service import storage_service
 
 router = APIRouter()
 
@@ -39,14 +40,28 @@ def get_current_institution(current_user: User = Depends(require_role(["admin", 
 def update_institution(update: InstitutionUpdate, current_user: User = Depends(require_role(["admin"])), db: Session = Depends(get_db)):
     inst = db.query(Institution).filter(Institution.id == current_user.institution_id).first()
     if not inst:
+        inst = db.query(Institution).first()
+    if not inst:
         raise HTTPException(status_code=404, detail="Institution not found")
+    name_changed = bool(update.name and update.name.strip() != inst.name)
     if update.name:
-        inst.name = update.name
+        inst.name = update.name.strip()
     if update.domain:
-        inst.domain = update.domain
+        inst.domain = update.domain.strip()
     if update.primary_color:
         inst.primary_color = update.primary_color
     db.commit()
+    db.refresh(inst)
+
+    # Clear cached notes files when university branding changes so next download regenerates with new college name
+    if name_changed and os.path.exists(settings.NOTES_DIR):
+        for fname in os.listdir(settings.NOTES_DIR):
+            if fname.lower().endswith((".pdf", ".docx")):
+                try:
+                    os.remove(os.path.join(settings.NOTES_DIR, fname))
+                except OSError:
+                    pass
+
     return inst
 
 @router.get("/departments")
@@ -149,6 +164,9 @@ async def bulk_enroll_csv(
     errors = []
 
     for idx, row in enumerate(reader):
+        if idx >= 1000:
+            errors.append("Row limit reached (max 1000 rows per upload)")
+            break
         total += 1
         email = row.get("email", "").strip().lower()
         course_id = row.get("course_id", "").strip()
@@ -163,11 +181,19 @@ async def bulk_enroll_csv(
             failed += 1
             errors.append(f"Row {idx+1}: Student email '{email}' does not exist in registry")
             continue
+        if student.institution_id and current_user.institution_id and student.institution_id != current_user.institution_id:
+            failed += 1
+            errors.append(f"Row {idx+1}: Student '{email}' belongs to a different institution")
+            continue
 
         course = db.query(Course).filter(Course.id == course_id).first()
         if not course:
             failed += 1
             errors.append(f"Row {idx+1}: Course ID '{course_id}' not found")
+            continue
+        if current_user.institution_id and course.institution_id != current_user.institution_id:
+            failed += 1
+            errors.append(f"Row {idx+1}: Course ID '{course_id}' is outside your institution")
             continue
 
         existing = db.query(Enrollment).filter(
@@ -221,12 +247,13 @@ def get_system_health(current_user: User = Depends(require_role(["admin"])), db:
     active_users_count = db.query(User).filter(User.is_active == True).count()
 
     is_vercel = bool(os.getenv("VERCEL"))
-    has_pg = bool(os.getenv("DATABASE_URL"))
+    is_sqlite = settings.DATABASE_URL.startswith("sqlite")
 
     return {
         "api_status": "healthy",
         "database_connected": db_ok,
-        "database_mode": "postgresql" if has_pg else ("serverless_ephemeral_sqlite" if is_vercel else "local_sqlite"),
+        "database_mode": "postgresql" if not is_sqlite else ("serverless_ephemeral_sqlite" if is_vercel else "local_sqlite_wal"),
+        "storage_mode": "s3_object_storage" if storage_service.is_configured() else "local_disk",
         "storage_consumed_mb": storage_mb,
         "active_users": active_users_count,
         "background_queue_status": "serverless_inline" if is_vercel else "async_background_worker",

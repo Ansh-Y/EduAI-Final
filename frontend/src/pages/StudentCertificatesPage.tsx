@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { api } from '../services/api';
+import { api, resolveApiUrl } from '../services/api';
 import { Award, Download, CheckCircle, ExternalLink } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
@@ -67,7 +67,7 @@ export const StudentCertificatesPage: React.FC = () => {
                   <ExternalLink className="w-3.5 h-3.5" /> Verify Authenticity
                 </Link>
                 <a
-                  href={c.download_url}
+                  href={resolveApiUrl(c.download_url)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-4 py-2 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded shadow-academic-sm transition-all"

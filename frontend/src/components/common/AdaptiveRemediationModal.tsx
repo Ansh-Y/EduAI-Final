@@ -1,35 +1,51 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
-import { X, Sparkles, CheckCircle2, AlertTriangle, ArrowRight } from 'lucide-react';
+import { X, Sparkles, CheckCircle2, AlertTriangle, RefreshCw, PlayCircle } from 'lucide-react';
+import { AcademicMarkdown } from './AcademicMarkdown';
 
 interface Props {
   conceptTag: string;
   sectionId: string;
   onClose: () => void;
+  onJumpToTimestamp?: (sec: number) => void;
+  onCompleted?: () => void;
 }
 
-export const AdaptiveRemediationModal: React.FC<Props> = ({ conceptTag, sectionId, onClose }) => {
+export const AdaptiveRemediationModal: React.FC<Props> = ({
+  conceptTag,
+  sectionId,
+  onClose,
+  onJumpToTimestamp,
+  onCompleted,
+}) => {
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
   const [selectedAnswers, setSelectedAnswers] = useState<string[]>(['', '', '']);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<any>(null);
 
+  const loadRemediation = async (forceRefresh = false) => {
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    try {
+      const res = await api.getAdaptiveRecommendation(sectionId || 'sec-default', conceptTag, forceRefresh);
+      setData(res);
+      setSelectedAnswers(new Array((res.mini_quiz || []).length || 3).fill(''));
+    } catch (e: any) {
+      setError(e.message || 'Unable to generate personalized remediation right now.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const fetchRemediation = async () => {
-      try {
-        const res = await api.getAdaptiveRecommendation(sectionId || 'sec-default', conceptTag);
-        setData(res);
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchRemediation();
+    loadRemediation(false);
   }, [conceptTag, sectionId]);
 
   const handleSubmitMiniQuiz = async () => {
+    if (!data?.id) return;
     setSubmitting(true);
     try {
       const res = await api.submitMiniQuiz({
@@ -37,143 +53,182 @@ export const AdaptiveRemediationModal: React.FC<Props> = ({ conceptTag, sectionI
         answers: selectedAnswers,
       });
       setResult(res);
-    } catch (e) {
-      console.error(e);
+      if (onCompleted) onCompleted();
+    } catch (e: any) {
+      setError(e.message || 'Failed to submit remediation check.');
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-      <div className="bg-academic-paper border border-academic-border rounded-lg shadow-academic-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-        {/* Header */}
-        <div className="p-4 px-6 border-b border-academic-border flex items-center justify-between bg-academic-ivory">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-academic-orange" />
-            <h3 className="font-editorial text-lg font-bold text-academic-ink">
-              Adaptive Remediation: {conceptTag}
-            </h3>
+    <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+      <div className="bg-academic-paper border border-academic-border rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-academic-border bg-academic-ivory">
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="w-5 h-5 text-academic-forest" />
+            <div>
+              <span className="text-[10px] font-mono uppercase tracking-wider text-academic-orange font-semibold block">
+                Adaptive Concept Remediation
+              </span>
+              <h3 className="font-editorial text-lg font-bold text-academic-ink">
+                Concept Recovery: {conceptTag.replace(/_/g, ' ')}
+              </h3>
+            </div>
           </div>
-          <button onClick={onClose} className="p-1 rounded text-academic-graphite hover:text-academic-ink">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => loadRemediation(true)}
+              disabled={loading}
+              title="Regenerate fresh explanation & check"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-mono border border-academic-border rounded hover:border-academic-forest text-academic-graphite"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded hover:bg-academic-border/40 text-academic-graphite"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        <div className="p-6 space-y-6">
+        <div className="p-6 overflow-y-auto space-y-5">
           {loading ? (
-            <p className="text-center py-8 text-xs text-academic-graphite font-serif">
-              Synthesizing targeted academic micro-lesson and diagnostic assessment...
-            </p>
+            <div className="py-10 text-center space-y-2">
+              <div className="inline-block w-6 h-6 border-2 border-academic-forest border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs font-mono text-academic-graphite">
+                Synthesizing targeted micro-lesson & diagnostic check...
+              </p>
+            </div>
+          ) : error ? (
+            <div className="p-4 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 space-y-2">
+              <p className="font-semibold flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" /> Remediation Error
+              </p>
+              <p>{error}</p>
+            </div>
           ) : data ? (
             <>
-              {/* Micro-lesson section */}
-              <div>
-                <h4 className="text-xs font-mono uppercase font-bold text-academic-forest tracking-wider mb-2">
-                  1. Targeted Concept Micro-Lesson
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-lg bg-academic-ivory border border-academic-border text-xs font-mono">
+                <span>
+                  Baseline Concept Accuracy:{' '}
+                  <strong className="text-academic-orange">{data.initial_score}%</strong>
+                </span>
+                {onJumpToTimestamp && Number(data.video_timestamp_sec) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onJumpToTimestamp(Number(data.video_timestamp_sec));
+                      onClose();
+                    }}
+                    className="inline-flex items-center gap-1 text-academic-forest hover:underline font-semibold"
+                  >
+                    <PlayCircle className="w-3.5 h-3.5" /> Rewatch Topic Segment ({Math.floor(data.video_timestamp_sec / 60)}:
+                    {String(data.video_timestamp_sec % 60).padStart(2, '0')})
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-mono uppercase tracking-wider text-academic-forest font-semibold">
+                  Focused Micro-Lesson
                 </h4>
-                <div className="p-4 bg-academic-ivory border border-academic-border rounded text-xs text-academic-ink leading-relaxed whitespace-pre-line font-serif">
-                  {data.micro_lesson}
+                <div className="p-4 rounded-lg bg-academic-ivory border border-academic-borderSubtle">
+                  <AcademicMarkdown content={data.micro_lesson} />
                 </div>
               </div>
 
-              {/* Revision Notes Cheat Sheet */}
-              <div>
-                <h4 className="text-xs font-mono uppercase font-bold text-academic-forest tracking-wider mb-2">
-                  2. Rapid Revision Cheat Sheet
-                </h4>
-                <div className="p-4 bg-academic-paper border border-academic-border rounded text-xs text-academic-graphite leading-relaxed whitespace-pre-line">
-                  {data.revision_note}
+              {data.revision_note && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-mono uppercase tracking-wider text-academic-orange font-semibold">
+                    Quick Revision Cheat Sheet
+                  </h4>
+                  <div className="p-4 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800">
+                    <AcademicMarkdown content={data.revision_note} />
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* 3-Question Mini Quiz */}
-              <div>
-                <h4 className="text-xs font-mono uppercase font-bold text-academic-forest tracking-wider mb-3">
-                  3. Diagnostic Post-Revision Assessment
+              {/* Diagnostic Mini-Quiz */}
+              <div className="space-y-3 pt-2 border-t border-academic-border">
+                <h4 className="text-xs font-mono uppercase tracking-wider text-academic-ink font-semibold">
+                  Mastery Verification Check ({(data.mini_quiz || []).length} Questions)
                 </h4>
+
+                {(data.mini_quiz || []).map((q: any, idx: number) => (
+                  <div
+                    key={idx}
+                    className="p-4 rounded-lg bg-academic-ivory border border-academic-border space-y-2.5"
+                  >
+                    <p className="text-sm font-medium text-academic-ink">
+                      {idx + 1}. {q.question}
+                    </p>
+                    <div className="space-y-1.5">
+                      {(q.options || []).map((opt: string, oIdx: number) => {
+                        const checked = selectedAnswers[idx] === opt;
+                        return (
+                          <label
+                            key={oIdx}
+                            className={`flex items-center gap-2.5 p-2 rounded border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-academic-forest/10 border-academic-forest text-academic-ink font-medium'
+                                : 'bg-academic-paper border-academic-borderSubtle text-academic-graphite hover:border-academic-border'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name={`mq-${idx}`}
+                              value={opt}
+                              checked={checked}
+                              disabled={!!result}
+                              onChange={() => {
+                                const copy = [...selectedAnswers];
+                                copy[idx] = opt;
+                                setSelectedAnswers(copy);
+                              }}
+                            />
+                            <span>{opt}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
 
                 {result ? (
-                  <div className="p-5 bg-academic-sage/30 border border-academic-forest rounded-lg text-center space-y-3">
-                    <CheckCircle2 className="w-8 h-8 text-academic-forest mx-auto" />
-                    <h5 className="font-editorial text-base font-bold text-academic-ink">
-                      Remediation Assessment Complete
-                    </h5>
-                    <div className="flex justify-center gap-8 text-xs font-mono">
-                      <div>
-                        <span className="text-academic-muted block text-[10px]">INITIAL SCORE</span>
-                        <span className="font-bold text-red-600">{result.initial_score}%</span>
-                      </div>
-                      <div>
-                        <span className="text-academic-muted block text-[10px]">POST-REVISION</span>
-                        <span className="font-bold text-academic-forest">{result.post_revision_score}%</span>
-                      </div>
-                      <div>
-                        <span className="text-academic-muted block text-[10px]">IMPROVEMENT</span>
-                        <span className="font-bold text-academic-orange">+{result.improvement_percentage}%</span>
-                      </div>
+                  <div className="p-4 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-sm text-emerald-800 dark:text-emerald-200 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4" /> {result.status}
+                      </span>
+                      <span className="font-mono text-sm font-bold text-academic-forest">
+                        Post-Revision: {result.post_revision_score}% ({result.improvement_percentage >= 0 ? '+' : ''}
+                        {result.improvement_percentage}%)
+                      </span>
                     </div>
-                    <p className="text-xs text-academic-ink font-medium mt-2">{result.status}</p>
-                    <button
-                      onClick={onClose}
-                      className="mt-3 px-4 py-2 bg-academic-forest text-white text-xs font-semibold rounded shadow-academic-sm"
-                    >
-                      Close & Return to Dashboard
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {data.mini_quiz?.map((q: any, idx: number) => (
-                      <div key={idx} className="p-3 bg-academic-ivory border border-academic-borderSubtle rounded text-xs">
-                        <p className="font-semibold text-academic-ink mb-2">
-                          Q{idx + 1}: {q.question_text}
-                        </p>
-                        <div className="space-y-1.5">
-                          {q.options?.map((opt: string) => (
-                            <label
-                              key={opt}
-                              className={`flex items-center gap-2 p-2 rounded cursor-pointer border transition-colors ${
-                                selectedAnswers[idx] === opt
-                                  ? 'bg-academic-paper border-academic-forest font-medium text-academic-forest'
-                                  : 'border-transparent hover:bg-academic-paper text-academic-graphite'
-                              }`}
-                            >
-                              <input
-                                type="radio"
-                                name={`q_${idx}`}
-                                value={opt}
-                                checked={selectedAnswers[idx] === opt}
-                                onChange={() => {
-                                  const updated = [...selectedAnswers];
-                                  updated[idx] = opt;
-                                  setSelectedAnswers(updated);
-                                }}
-                                className="accent-academic-forest"
-                              />
-                              <span>{opt}</span>
-                            </label>
-                          ))}
-                        </div>
+                    {(result.question_breakdown || []).map((qb: any, bi: number) => (
+                      <div key={bi} className="text-xs text-academic-graphite">
+                        Q{bi + 1}: {qb.is_correct ? 'Correct' : `Incorrect (Expected: ${qb.correct_answer})`}
                       </div>
                     ))}
-
-                    <div className="flex justify-end pt-2">
-                      <button
-                        onClick={handleSubmitMiniQuiz}
-                        disabled={submitting || selectedAnswers.some(a => !a)}
-                        className="inline-flex items-center gap-2 px-4 py-2 bg-academic-forest text-white text-xs font-semibold rounded shadow-academic-sm hover:bg-academic-forestHover disabled:opacity-50 transition-all"
-                      >
-                        {submitting ? 'Evaluating...' : 'Submit Diagnostic Answers'}
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
                   </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSubmitMiniQuiz}
+                    disabled={submitting || selectedAnswers.some((a) => !a)}
+                    className="w-full py-2.5 px-4 bg-academic-forest hover:bg-academic-forestHover text-white text-xs font-semibold rounded-md transition-colors disabled:opacity-50"
+                  >
+                    {submitting ? 'Verifying Mastery...' : 'Submit Mastery Verification Check'}
+                  </button>
                 )}
               </div>
             </>
-          ) : (
-            <p className="text-xs text-red-500">Failed to load remediation content.</p>
-          )}
+          ) : null}
         </div>
       </div>
     </div>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { api } from '../services/api';
+import { api, resolveApiUrl } from '../services/api';
 import { ShieldCheck, XCircle, Download, ArrowLeft, Award, CheckCircle } from 'lucide-react';
 
 export const VerifyCertificatePage: React.FC = () => {
@@ -121,7 +121,7 @@ export const VerifyCertificatePage: React.FC = () => {
 
                 <div className="pt-4 flex justify-end">
                   <a
-                    href={`/api/v1/certificates/download/${result.certificate_code}`}
+                    href={resolveApiUrl(`/api/v1/certificates/download/${result.certificate_code}`)}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-2 px-4 py-2 bg-academic-forest text-white text-xs font-semibold rounded-md shadow-academic-sm hover:bg-academic-forestHover transition-all"

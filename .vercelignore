@@ -1,0 +1,11 @@
+backend/
+storage/
+workers/
+docs/
+infrastructure/
+EduAI_Research_Paper/
+EduAI_Final_Formatted/
+EduAI_Blackbook_Final_AY_2026_27/
+*.md
+*.db
+.env

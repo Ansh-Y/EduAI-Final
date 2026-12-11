@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies including ffmpeg
+# Install system dependencies including ffmpeg for multi-scene video synthesis
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     libpq-dev \
@@ -11,13 +11,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt email-validator
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# Ensure storage directories exist
-RUN mkdir -p storage/media storage/uploads storage/certificates storage/notes
+# Ensure local storage directories exist cleanly inside /app/storage
+RUN mkdir -p storage/media/slides storage/media/voices storage/media/portraits storage/uploads storage/certificates storage/notes
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "python migrations/migrate.py && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

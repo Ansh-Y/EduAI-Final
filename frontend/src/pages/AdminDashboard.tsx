@@ -16,6 +16,7 @@ export const AdminDashboard: React.FC = () => {
   const [showInstModal, setShowInstModal] = useState(false);
   const [instName, setInstName] = useState('');
   const [instDomain, setInstDomain] = useState('');
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const navigate = useNavigate();
 
@@ -58,8 +59,10 @@ export const AdminDashboard: React.FC = () => {
   const handleUpdateInstitution = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await api.updateInstitution({ name: instName, domain: instDomain });
+      const updated = await api.updateInstitution({ name: instName, domain: instDomain });
       setShowInstModal(false);
+      window.dispatchEvent(new CustomEvent('eduai-institution-updated', { detail: updated }));
+      setStatusBanner(`Institution branding updated to "${updated?.name || instName}". Downloaded notes will reflect the updated university branding.`);
       fetchData();
     } catch (err: any) {
       alert(err.message || 'Failed to update institution');
@@ -72,6 +75,12 @@ export const AdminDashboard: React.FC = () => {
 
   return (
     <div className="space-y-8">
+      {statusBanner && (
+        <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+          <span>{statusBanner}</span>
+          <button onClick={() => setStatusBanner(null)} className="underline font-mono ml-4">Dismiss</button>
+        </div>
+      )}
       {/* Top Banner */}
       <div className="border-b border-academic-border pb-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
@@ -79,7 +88,7 @@ export const AdminDashboard: React.FC = () => {
             Institutional Governance & Compliance
           </span>
           <h1 className="font-editorial text-3xl font-bold text-academic-ink mt-1">
-            {institution?.name || 'EduAI University of Technology'}
+            {institution?.name || 'Demo University'}
           </h1>
           <p className="text-sm text-academic-graphite mt-1 font-serif italic">
             Institution code: {institution?.code} • Domain: {institution?.domain || 'eduai.edu'}
@@ -128,12 +137,12 @@ export const AdminDashboard: React.FC = () => {
           <p className="text-[10px] text-academic-graphite mt-1">Media, notes & certificates</p>
         </div>
 
-        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm">
+        <div className="p-4 bg-academic-paper border border-academic-border rounded-lg shadow-academic-sm min-w-0">
           <span className="text-[10px] font-mono uppercase text-academic-muted block">Database Status</span>
-          <p className="text-2xl font-bold text-academic-forest font-mono mt-1">
+          <p className="text-lg sm:text-xl font-bold text-academic-forest font-mono mt-1 truncate">
             {health?.database_connected ? 'CONNECTED' : 'DISCONNECTED'}
           </p>
-          <p className="text-[10px] text-academic-graphite mt-1">{health?.database_mode || 'Relational schema'}</p>
+          <p className="text-[10px] text-academic-graphite mt-1 truncate">{health?.database_mode || 'Relational schema'}</p>
         </div>
       </div>
 
