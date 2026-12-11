@@ -828,12 +828,14 @@ def generate_lesson_video(
             idx = item["idx"]
             narr = item["narr"] or f"Slide {idx}"
             audio_path = item["audio_path"]
+            espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
             with gtts_lock:
-                skip_gtts = len(gtts_failures) >= 2
+                over_budget = is_low_mem and bool(espeak_bin) and (time.perf_counter() - t_vid_start) > 15.0
+                skip_gtts = len(gtts_failures) >= 2 or over_budget
             if not skip_gtts:
                 try:
-                    tts_limit = 600 if is_low_mem else 950
-                    tts = gTTS(text=narr[:tts_limit], lang="en", slow=False, lang_check=False, timeout=5 if is_low_mem else 10)
+                    tts_limit = 420 if is_low_mem else 950
+                    tts = gTTS(text=narr[:tts_limit], lang="en", slow=False, lang_check=False, timeout=4 if is_low_mem else 10)
                     tts.save(audio_path)
                     dur = _probe_duration(audio_path)
                     if dur > 0.4:
@@ -845,7 +847,6 @@ def generate_lesson_video(
 
             # Deterministic local spoken TTS fallback (macOS 'say' or Linux 'espeak-ng') before silent audio
             say_bin = shutil.which("say")
-            espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
             if say_bin:
                 aiff_path = os.path.join(tmpdir, f"scene_{idx:02d}.aiff")
                 try:
@@ -909,7 +910,8 @@ def generate_lesson_video(
             )
             return est_dur, "silent_fallback"
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        tts_workers = min(8, max(1, len(prepared_scenes))) if is_low_mem else 4
+        with ThreadPoolExecutor(max_workers=tts_workers) as pool:
             audio_results = list(pool.map(_synth_scene_audio, prepared_scenes))
 
         def _encode_segment(args):
@@ -925,12 +927,12 @@ def generate_lesson_video(
 
             if is_low_mem:
                 vf_filter = "scale=854:480,format=yuv420p"
-                fps_val = "2"
+                fps_val = "1"
                 threads_val = "1"
                 audio_rate = "22050"
                 audio_ch = "1"
                 audio_bitrate = "64k"
-                extra_x264 = ["-g", "4", "-x264-params", "rc-lookahead=2:ref=1:bframes=0"]
+                extra_x264 = ["-g", "2", "-x264-params", "rc-lookahead=2:ref=1:bframes=0"]
             else:
                 fade_out_start = max(0.2, seg_duration - 0.35)
                 vf_filter = f"scale=1280:720,format=yuv420p,fade=t=in:st=0:d=0.3,fade=t=out:st={fade_out_start:.2f}:d=0.3"
@@ -1059,15 +1061,18 @@ def generate_lesson_video(
     if storage_service.is_configured():
         storage_service.upload_file(final_video_path, f"media/{safe_out_name}", "video/mp4")
         storage_service.upload_file(vtt_path, f"media/{vtt_filename}", "text/vtt")
-        for sc_item in scene_manifest:
-            s_url = sc_item.get("slide_url") or ""
-            s_name = os.path.basename(s_url)
-            if s_name:
-                storage_service.upload_file(
-                    os.path.join(slides_dir, s_name),
-                    f"media/slides/{s_name}",
-                    "image/png",
+        slide_uploads = [
+            (os.path.join(slides_dir, os.path.basename(sc_item.get("slide_url") or "")), os.path.basename(sc_item.get("slide_url") or ""))
+            for sc_item in scene_manifest
+            if sc_item.get("slide_url")
+        ]
+        with ThreadPoolExecutor(max_workers=4) as up_pool:
+            list(
+                up_pool.map(
+                    lambda pair: storage_service.upload_file(pair[0], f"media/slides/{pair[1]}", "image/png"),
+                    [(p, n) for p, n in slide_uploads if n],
                 )
+            )
 
     return {
         "video_path": final_video_path,

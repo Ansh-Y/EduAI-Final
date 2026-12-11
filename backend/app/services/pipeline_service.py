@@ -223,11 +223,13 @@ async def build_section_artifacts(
             content_json={"question_count": len(quiz_questions)},
         )
     except Exception as exc:
+        db.rollback()
         logger.error("Quiz generation failed for section %s: %s", section.id, exc)
         warnings.append(f"Quiz: {exc}")
         _upsert_artifact(db, section.id, "quiz", "failed", error_message=str(exc))
 
     # 5 & 6. Multi-scene Educational Main Video & Summary Video (with interactive scene manifest fallback)
+    section_id_safe = str(section.id)
     if job:
         job.current_task = f"Rendering Chapter {section.section_number} Multi-Scene Lesson & Summary Videos"
         job.progress_percent = max(job.progress_percent or 0, min(96, base_progress + 42))
@@ -235,6 +237,9 @@ async def build_section_artifacts(
 
     main_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_main.mp4"
     summary_video_file = f"video_{course.id[:8]}_sec_{section.section_number}_summary.mp4"
+
+    if not db.query(Section.id).filter(Section.id == section_id_safe).first():
+        return {"warnings": ["Section deleted during pipeline"], "word_count": 0}
 
     try:
         main_meta = await asyncio.to_thread(
@@ -248,6 +253,8 @@ async def build_section_artifacts(
             section_data=s_data,
             institution_name=inst_name,
         )
+        if not db.query(Section.id).filter(Section.id == section.id).first():
+            return {"warnings": ["Section deleted during pipeline"], "word_count": 0}
         vtt_name = os.path.basename(main_meta["vtt_path"]) if main_meta.get("vtt_path") else None
         main_url = f"/api/v1/courses/media/{main_video_file}" if main_meta.get("video_path") else None
         _upsert_artifact(
@@ -267,9 +274,11 @@ async def build_section_artifacts(
             },
         )
     except Exception as exc:
-        logger.error("Main video gen failed for section %s: %s", section.id, exc)
+        db.rollback()
+        logger.error("Main video gen failed for section %s: %s", section_id_ref if 'section_id_ref' in locals() else section_id_safe, exc)
         warnings.append(f"Main Video: {exc}")
-        _upsert_artifact(db, section.id, "main_video", "failed", error_message=str(exc))
+        if db.query(Section.id).filter(Section.id == section_id_safe).first():
+            _upsert_artifact(db, section_id_safe, "main_video", "failed", error_message=str(exc))
 
     try:
         sum_meta = await asyncio.to_thread(
@@ -283,11 +292,13 @@ async def build_section_artifacts(
             section_data=s_data,
             institution_name=inst_name,
         )
+        if not db.query(Section.id).filter(Section.id == section_id_safe).first():
+            return {"warnings": ["Section deleted during pipeline"], "word_count": 0}
         sum_vtt_name = os.path.basename(sum_meta["vtt_path"]) if sum_meta.get("vtt_path") else None
         sum_url = f"/api/v1/courses/media/{summary_video_file}" if sum_meta.get("video_path") else None
         _upsert_artifact(
             db,
-            section.id,
+            section_id_safe,
             "summary_video",
             "completed",
             file_url=sum_url,
@@ -302,9 +313,11 @@ async def build_section_artifacts(
             },
         )
     except Exception as exc:
-        logger.error("Summary video gen failed for section %s: %s", section.id, exc)
+        db.rollback()
+        logger.error("Summary video gen failed for section %s: %s", section_id_safe, exc)
         warnings.append(f"Summary Video: {exc}")
-        _upsert_artifact(db, section.id, "summary_video", "failed", error_message=str(exc))
+        if db.query(Section.id).filter(Section.id == section_id_safe).first():
+            _upsert_artifact(db, section_id_safe, "summary_video", "failed", error_message=str(exc))
 
     return {"warnings": warnings, "word_count": section.word_count}
 
@@ -456,6 +469,7 @@ async def run_course_generation_pipeline(
         for idx, ch_outline in enumerate(chapters_outline):
             snum = int(ch_outline.get("section_number", idx + 1))
             section = section_map[snum]
+            sec_id_val = str(section.id)
             base_prog = 15 + int((idx / total_secs) * 80)
 
             job.section_id = section.id
@@ -492,11 +506,14 @@ async def run_course_generation_pipeline(
                 if res.get("warnings"):
                     failed_notes.extend([f"Ch {snum}: {w}" for w in res["warnings"]])
             except Exception as sec_exc:
+                db.rollback()
                 logger.exception("Chapter %d failed in pipeline: %s", snum, sec_exc)
-                section.generation_status = "failed"
-                section.generation_error = str(sec_exc)
-                db.commit()
-                failed_notes.append(f"Chapter {snum} ({section.title}) failed: {sec_exc}")
+                sec_row = db.query(Section).filter(Section.id == sec_id_val).first() if 'sec_id_val' in locals() else None
+                if sec_row:
+                    sec_row.generation_status = "failed"
+                    sec_row.generation_error = str(sec_exc)
+                    db.commit()
+                failed_notes.append(f"Chapter {snum} failed: {sec_exc}")
 
         job.progress_percent = 100
         if len(failed_notes) >= total_secs:
@@ -519,6 +536,7 @@ async def run_course_generation_pipeline(
     except Exception as exc:
         logger.exception("Critical pipeline failure: %s", exc)
         if db:
+            db.rollback()
             job = db.query(GenerationJob).filter(GenerationJob.id == job_id).first()
             if job:
                 job.status = "failed"

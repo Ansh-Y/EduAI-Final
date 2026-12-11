@@ -12,6 +12,7 @@ from app.api.api import api_router
 from app.models.entities import GenerationJob, Institution
 
 logger = logging.getLogger(__name__)
+logging.getLogger("app").setLevel(logging.INFO)
 
 # Initialize tables and apply non-destructive additive migrations cleanly
 ensure_schema_migrations(engine)
