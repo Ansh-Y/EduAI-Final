@@ -4,6 +4,53 @@ EduAI is a full-stack university learning management system engineered with Fast
 
 ---
 
+## Live Deployment & Public URLs
+
+| Component | Service / Tier | Live Endpoint |
+| :--- | :--- | :--- |
+| **Frontend (React/Vite SPA)** | Vercel Hobby (Free) | https://eduai-final.vercel.app |
+| **Backend API (FastAPI + FFmpeg Docker)** | Render Web Service (Free) | https://eduai-api-k5lz.onrender.com |
+| **Interactive API Docs (Swagger / OpenAPI)** | FastAPI Swagger UI | https://eduai-api-k5lz.onrender.com/api/v1/docs |
+| **PostgreSQL Database** | Neon Serverless Postgres 18 (Free) | Managed cloud instance (`eduai-platform`, `aws-ap-southeast-1`) |
+| **Persistent Object Storage** | Neon Private S3 Bucket (`eduai-storage`) | AWS SigV4 path-style S3 storage for MP4s, slides, VTT captions, voices & portraits |
+
+### Production Deployment Architecture
+
+```text
+User Browser
+   │
+   ├──▶ Vercel Edge CDN (https://eduai-final.vercel.app)
+   │       Serves static React + TypeScript + Tailwind SPA (SPA fallback -> /index.html)
+   │
+   └──▶ Render Docker Container (https://eduai-api-k5lz.onrender.com)
+           FastAPI + Uvicorn + FFmpeg + ReportLab + python-docx + gTTS
+           ├──▶ Neon PostgreSQL 18 (pooled SSL connection via DATABASE_URL)
+           ├──▶ Neon Object Storage S3 (`eduai-storage` via boto3 lazy cache + upload)
+           └──▶ Groq Cloud API (`llama-3.3-70b-versatile`) when GROQ_API_KEY is configured
+                (Transparently degrades to structured deterministic curriculum/RAG fallback if unset)
+```
+
+---
+
+## Technology Stack
+
+- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Zustand, TanStack Query, React Router, Lucide React, Zod
+- **Backend**: Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2, Uvicorn, ReportLab (PDF notes & certificates), python-docx (Word notes)
+- **Database & Persistent Storage**: PostgreSQL 18 (Neon Free Tier) in cloud / SQLite WAL locally; S3-compatible object storage (`boto3`) with local directory fallback
+- **Media & Video Synthesis**: Pillow (conceptual diagram rendering), gTTS (speech synthesis), FFmpeg + ffprobe (H.264/AAC multi-scene MP4 composition & WebVTT subtitle generation)
+- **AI Inference**: Groq Cloud API (`llama-3.3-70b-versatile`) or local Ollama (`llama3.2:latest` + `nomic-embed-text:latest`), with transparent deterministic offline fallback
+
+---
+
+## Known Free-Tier Limitations
+
+1. **Render Free Cold Starts**: The Render Free web tier spins down after ~15 minutes of inactivity; the first request after idle takes ~30–60 seconds to wake up.
+2. **Resource Constraints (512 MB RAM / Shared CPU)**: Render Free instances cannot run heavy local GPU models (SadTalker, Coqui XTTS-v2, or local Ollama LLMs). Lecture narration uses `gTTS` + FFmpeg 2D slide/diagram composition (`720p` multi-scene H.264/AAC MP4). Heavy `VIDEO` rendering requests are throttled cleanly and persisted in S3 (`eduai-storage`) with lazy local caching so restarts never lose generated media.
+3. **Cloud LLM Requirement (`GROQ_API_KEY`)**: Because `localhost:11434` (Ollama) is not reachable inside a cloud container, live generative LLM outputs require setting a valid free `GROQ_API_KEY` environment variable on the backend host. When `GROQ_API_KEY` is unset, `AI_PROVIDER=auto` explicitly uses the built-in deterministic curriculum/assessment/RAG fallback and reports `provider: "local_deterministic_fallback"` rather than simulating a cloud LLM call.
+4. **Demo Convenience Auth**: `ALLOW_DEMO_AUTOLOGIN=true` enables one-click demo evaluation buttons for live faculty demonstrations; set `ALLOW_DEMO_AUTOLOGIN=false` before strict production rollout.
+
+---
+
 ## Core Platform Architecture & Implemented Features
 
 1. **Four-Role University Access Control (RBAC)**
@@ -28,9 +75,12 @@ Copy `.env.example` to `.env` in the repository root:
 cp .env.example .env
 ```
 
-Key settings in `.env`:
-- `AI_PROVIDER=auto`: Uses Groq (`GROQ_API_KEY`) when provided, automatically falling back to local Ollama (`OLLAMA_BASE_URL=http://localhost:11434`, `OLLAMA_MODEL=llama3.2:latest`, `OLLAMA_EMBED_MODEL=nomic-embed-text:latest`), or set `AI_PROVIDER=local` for deterministic offline testing.
-- `ALLOW_DEMO_AUTOLOGIN=true`: Enables server-gated one-click evaluator login in development; set `false` in production.
+Key variables documented in `.env.example`:
+- **Security & Debug**: `SECRET_KEY` (required random >=32-char string in production), `ACCESS_TOKEN_EXPIRE_MINUTES`, `DEBUG=false`, `ALLOW_DEMO_AUTOLOGIN` (`false` in strict production).
+- **Database**: `DATABASE_URL` (`sqlite:///./backend/eduai.db` locally, or Neon/Supabase PostgreSQL SSL connection string in production).
+- **CORS & Hosting URLs**: `FRONTEND_URL`, `BACKEND_URL`, `CORS_ORIGINS`, `CORS_ORIGIN_REGEX`, and frontend build env `VITE_API_URL` (`https://eduai-api-k5lz.onrender.com/api/v1`).
+- **AI Providers**: `AI_PROVIDER` (`auto` | `groq` | `ollama` | `local`), `GROQ_API_KEY`, `GROQ_MODEL` (`llama-3.3-70b-versatile`), `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_EMBED_MODEL`, `AI_TIMEOUT_SECONDS`.
+- **S3 Persistent Storage**: `S3_BUCKET_NAME`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, `AWS_REGION` (required in production so videos/slides/portraits/voices survive container restarts).
 
 ---
 

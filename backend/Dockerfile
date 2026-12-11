@@ -2,6 +2,10 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+ENV PYTHONPATH=/app \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
 # Install system dependencies including ffmpeg for multi-scene video synthesis
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -20,4 +24,4 @@ RUN mkdir -p storage/media/slides storage/media/voices storage/media/portraits s
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "python migrations/migrate.py && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "PYTHONPATH=/app python migrations/migrate.py && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

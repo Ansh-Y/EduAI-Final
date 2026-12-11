@@ -48,7 +48,7 @@ async def _hydrate_cloud_videos_in_background() -> None:
 async def lifespan(app: FastAPI):
     _bootstrap_initial_data()
     bg_task = None
-    if os.getenv("RENDER") or os.getenv("AUTO_HYDRATE_VIDEOS", "false").lower() == "true":
+    if os.getenv("AUTO_HYDRATE_VIDEOS", "false").lower() == "true":
         bg_task = asyncio.create_task(_hydrate_cloud_videos_in_background())
     yield
     if bg_task and not bg_task.done():
