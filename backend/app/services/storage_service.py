@@ -97,5 +97,20 @@ class S3StorageService:
             logger.debug("S3 object miss (%s): %s", object_key, exc)
             return False
 
+    def total_bucket_bytes(self) -> int:
+        client = self._get_client()
+        if not client:
+            return -1
+        try:
+            total = 0
+            paginator = client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=settings.S3_BUCKET_NAME):
+                for obj in page.get("Contents", []):
+                    total += int(obj.get("Size", 0))
+            return total
+        except Exception as exc:
+            logger.debug("S3 size tally failed: %s", exc)
+            return -1
+
 
 storage_service = S3StorageService()

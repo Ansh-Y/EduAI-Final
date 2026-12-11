@@ -1,3 +1,4 @@
+import gc
 import json
 import logging
 import os
@@ -873,7 +874,9 @@ def generate_lesson_video(
             )
             return est_dur, "silent_fallback"
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        is_low_mem = bool(os.getenv("RENDER") or os.getenv("LOW_MEMORY_MODE"))
+        tts_workers = 2 if is_low_mem else 4
+        with ThreadPoolExecutor(max_workers=tts_workers) as pool:
             audio_results = list(pool.map(_synth_scene_audio, prepared_scenes))
 
         def _encode_segment(args):
@@ -887,11 +890,25 @@ def generate_lesson_video(
             seg_duration = max(3.5, round(dur_sec + 0.35, 2))
             seg_path = os.path.join(tmpdir, f"seg_{idx:02d}.mp4")
 
-            fade_out_start = max(0.2, seg_duration - 0.35)
-            vf_filter = f"scale=1280:720,format=yuv420p,fade=t=in:st=0:d=0.3,fade=t=out:st={fade_out_start:.2f}:d=0.3"
+            if is_low_mem:
+                vf_filter = "format=yuv420p"
+                fps_val = "4"
+                threads_val = "1"
+                audio_bitrate = "96k"
+            else:
+                fade_out_start = max(0.2, seg_duration - 0.35)
+                vf_filter = f"scale=1280:720,format=yuv420p,fade=t=in:st=0:d=0.3,fade=t=out:st={fade_out_start:.2f}:d=0.3"
+                fps_val = "12"
+                threads_val = "2"
+                audio_bitrate = "128k"
+
             seg_cmd = [
                 "ffmpeg",
                 "-y",
+                "-threads",
+                threads_val,
+                "-framerate",
+                fps_val,
                 "-loop",
                 "1",
                 "-i",
@@ -908,8 +925,10 @@ def generate_lesson_video(
                 "ultrafast",
                 "-tune",
                 "stillimage",
+                "-crf",
+                "28",
                 "-r",
-                "12",
+                fps_val,
                 "-c:a",
                 "aac",
                 "-ar",
@@ -917,7 +936,7 @@ def generate_lesson_video(
                 "-ac",
                 "2",
                 "-b:a",
-                "128k",
+                audio_bitrate,
                 "-shortest",
                 seg_path,
             ]
@@ -932,13 +951,15 @@ def generate_lesson_video(
             elif scene_audio_mode == "local_tts_fallback" and audio_mode == "tts":
                 audio_mode = "local_tts_fallback"
 
-        with ThreadPoolExecutor(max_workers=4) as enc_pool:
+        enc_workers = 1 if is_low_mem else 4
+        with ThreadPoolExecutor(max_workers=enc_workers) as enc_pool:
             encoded = list(
                 enc_pool.map(
                     _encode_segment,
                     [(item, dur) for item, (dur, _) in zip(prepared_scenes, audio_results)],
                 )
             )
+        gc.collect()
 
         for seg_path, seg_duration, sc, slide_name in encoded:
             segment_paths.append(seg_path)

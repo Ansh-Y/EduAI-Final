@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -251,6 +252,9 @@ class AIProvider:
     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         model_name = await self.resolve_ollama_chat_model()
         if not model_name:
+            is_cloud_host = bool(os.getenv("RENDER") or os.getenv("VERCEL"))
+            if is_cloud_host and self.ollama_url.startswith(("http://localhost", "http://127.0.0.1")) and not self.groq_key:
+                return None, None, "Cloud LLM key (GROQ_API_KEY) not configured on host; using local course-grounded deterministic fallback."
             return None, None, f"Ollama unreachable or no chat model available at {self.ollama_url}"
 
         effective_timeout = float(timeout or self.default_timeout)

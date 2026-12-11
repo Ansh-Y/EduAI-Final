@@ -49,7 +49,11 @@ async def get_integrations_status(
             "is_configured": health.get("ollama_reachable", False),
             "status": "connected" if health.get("ollama_reachable") else "offline",
             "free_tier_warning": "Zero-cost local generation for local workstation dev. Cloud hosting uses Groq + BM25 hybrid retrieval.",
-            "description": "Zero-cost local generation and nomic-embed-text semantic retrieval running at " + health.get("ollama_url", "http://localhost:11434"),
+            "description": (
+                "Zero-cost local workstation runtime (inactive in isolated cloud containers; configure GROQ_API_KEY for cloud LLM inference)"
+                if (bool(os.getenv("RENDER") or os.getenv("VERCEL")) and not health.get("ollama_reachable"))
+                else "Zero-cost local generation and nomic-embed-text semantic retrieval running at " + health.get("ollama_url", "http://localhost:11434")
+            ),
         },
         {
             "id": "ffmpeg",

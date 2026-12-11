@@ -233,13 +233,18 @@ def get_system_health(current_user: User = Depends(require_role(["admin"])), db:
     except Exception:
         pass
 
-    # 2. Storage check
+    # 2. Storage check (use persistent S3 bucket total when configured)
     storage_size_bytes = 0
-    for root, dirs, files in os.walk(settings.STORAGE_DIR):
-        for f in files:
-            fp = os.path.join(root, f)
-            if not os.path.islink(fp):
-                storage_size_bytes += os.path.getsize(fp)
+    if storage_service.is_configured():
+        s3_bytes = storage_service.total_bucket_bytes()
+        if s3_bytes >= 0:
+            storage_size_bytes = s3_bytes
+    if storage_size_bytes == 0:
+        for root, dirs, files in os.walk(settings.STORAGE_DIR):
+            for f in files:
+                fp = os.path.join(root, f)
+                if not os.path.islink(fp):
+                    storage_size_bytes += os.path.getsize(fp)
 
     storage_mb = round(storage_size_bytes / (1024 * 1024), 2)
 
