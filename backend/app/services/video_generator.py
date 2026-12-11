@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
@@ -17,6 +19,7 @@ from app.core.config import settings
 from app.services.storage_service import storage_service
 
 logger = logging.getLogger(__name__)
+_CLOUD_ENCODE_LOCK = threading.Lock()
 
 
 def _load_font(size: int, bold: bool = False, mono: bool = False):
@@ -816,21 +819,33 @@ def generate_lesson_video(
                 }
             )
 
+        is_low_mem = bool(os.getenv("RENDER") or os.getenv("LOW_MEMORY_MODE"))
+        gtts_failures: List[int] = []
+        gtts_lock = threading.Lock()
+        t_vid_start = time.perf_counter()
+
         def _synth_scene_audio(item: Dict[str, Any]) -> tuple[float, str]:
             idx = item["idx"]
             narr = item["narr"] or f"Slide {idx}"
             audio_path = item["audio_path"]
-            try:
-                tts = gTTS(text=narr[:950], lang="en", slow=False)
-                tts.save(audio_path)
-                dur = _probe_duration(audio_path)
-                if dur > 0.4:
-                    return dur, "tts"
-            except Exception as tts_err:
-                logger.warning("gTTS scene %d fallback triggered: %s", idx, tts_err)
+            with gtts_lock:
+                skip_gtts = len(gtts_failures) >= 2
+            if not skip_gtts:
+                try:
+                    tts_limit = 600 if is_low_mem else 950
+                    tts = gTTS(text=narr[:tts_limit], lang="en", slow=False, lang_check=False, timeout=5 if is_low_mem else 10)
+                    tts.save(audio_path)
+                    dur = _probe_duration(audio_path)
+                    if dur > 0.4:
+                        return dur, "tts"
+                except Exception as tts_err:
+                    with gtts_lock:
+                        gtts_failures.append(idx)
+                    logger.warning("gTTS scene %d fallback triggered: %s", idx, tts_err)
 
-            # Deterministic local spoken TTS fallback (macOS 'say' or 'espeak') before silent audio
+            # Deterministic local spoken TTS fallback (macOS 'say' or Linux 'espeak-ng') before silent audio
             say_bin = shutil.which("say")
+            espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
             if say_bin:
                 aiff_path = os.path.join(tmpdir, f"scene_{idx:02d}.aiff")
                 try:
@@ -851,6 +866,26 @@ def generate_lesson_video(
                         return dur, "local_tts_fallback"
                 except Exception as local_err:
                     logger.warning("Local say TTS scene %d fallback failed: %s", idx, local_err)
+            elif espeak_bin:
+                wav_path = os.path.join(tmpdir, f"scene_{idx:02d}.wav")
+                try:
+                    subprocess.run(
+                        [espeak_bin, "-s", "155", "-w", wav_path, narr[:950]],
+                        capture_output=True,
+                        check=True,
+                        timeout=15,
+                    )
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-i", wav_path, "-q:a", "5", "-acodec", "libmp3lame", audio_path],
+                        capture_output=True,
+                        check=True,
+                        timeout=20,
+                    )
+                    dur = _probe_duration(audio_path)
+                    if dur > 0.4:
+                        return dur, "local_tts_fallback"
+                except Exception as local_err:
+                    logger.warning("Local espeak TTS scene %d fallback failed: %s", idx, local_err)
 
             est_dur = max(4.0, len(narr.split()) / 2.2)
             subprocess.run(
@@ -874,9 +909,7 @@ def generate_lesson_video(
             )
             return est_dur, "silent_fallback"
 
-        is_low_mem = bool(os.getenv("RENDER") or os.getenv("LOW_MEMORY_MODE"))
-        tts_workers = 2 if is_low_mem else 4
-        with ThreadPoolExecutor(max_workers=tts_workers) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             audio_results = list(pool.map(_synth_scene_audio, prepared_scenes))
 
         def _encode_segment(args):
@@ -891,16 +924,22 @@ def generate_lesson_video(
             seg_path = os.path.join(tmpdir, f"seg_{idx:02d}.mp4")
 
             if is_low_mem:
-                vf_filter = "format=yuv420p"
-                fps_val = "4"
+                vf_filter = "scale=854:480,format=yuv420p"
+                fps_val = "2"
                 threads_val = "1"
-                audio_bitrate = "96k"
+                audio_rate = "22050"
+                audio_ch = "1"
+                audio_bitrate = "64k"
+                extra_x264 = ["-g", "4", "-x264-params", "rc-lookahead=2:ref=1:bframes=0"]
             else:
                 fade_out_start = max(0.2, seg_duration - 0.35)
                 vf_filter = f"scale=1280:720,format=yuv420p,fade=t=in:st=0:d=0.3,fade=t=out:st={fade_out_start:.2f}:d=0.3"
                 fps_val = "12"
                 threads_val = "2"
+                audio_rate = "44100"
+                audio_ch = "2"
                 audio_bitrate = "128k"
+                extra_x264 = []
 
             seg_cmd = [
                 "ffmpeg",
@@ -927,20 +966,21 @@ def generate_lesson_video(
                 "stillimage",
                 "-crf",
                 "28",
+                *extra_x264,
                 "-r",
                 fps_val,
                 "-c:a",
                 "aac",
                 "-ar",
-                "44100",
+                audio_rate,
                 "-ac",
-                "2",
+                audio_ch,
                 "-b:a",
                 audio_bitrate,
                 "-shortest",
                 seg_path,
             ]
-            proc = subprocess.run(seg_cmd, capture_output=True, text=True)
+            proc = subprocess.run(seg_cmd, capture_output=True, text=True, timeout=90)
             if proc.returncode != 0:
                 raise RuntimeError(f"FFmpeg segment {idx} error: {proc.stderr[-300:]}")
             return seg_path, seg_duration, sc, slide_name
@@ -951,15 +991,29 @@ def generate_lesson_video(
             elif scene_audio_mode == "local_tts_fallback" and audio_mode == "tts":
                 audio_mode = "local_tts_fallback"
 
-        enc_workers = 1 if is_low_mem else 4
-        with ThreadPoolExecutor(max_workers=enc_workers) as enc_pool:
-            encoded = list(
-                enc_pool.map(
-                    _encode_segment,
-                    [(item, dur) for item, (dur, _) in zip(prepared_scenes, audio_results)],
+        def _run_enc_pool():
+            enc_workers = 1 if is_low_mem else 4
+            with ThreadPoolExecutor(max_workers=enc_workers) as enc_pool:
+                return list(
+                    enc_pool.map(
+                        _encode_segment,
+                        [(item, dur) for item, (dur, _) in zip(prepared_scenes, audio_results)],
+                    )
                 )
-            )
+
+        if is_low_mem:
+            with _CLOUD_ENCODE_LOCK:
+                encoded = _run_enc_pool()
+        else:
+            encoded = _run_enc_pool()
         gc.collect()
+        logger.info(
+            "Encoded %s (%d scenes, mode=%s) in %.2fs",
+            safe_out_name,
+            len(encoded),
+            audio_mode,
+            time.perf_counter() - t_vid_start,
+        )
 
         for seg_path, seg_duration, sc, slide_name in encoded:
             segment_paths.append(seg_path)

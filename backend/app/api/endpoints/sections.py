@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import os
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -446,7 +448,8 @@ async def regenerate_artifact(
 
     if artifact_type == "main_video":
         fname = f"video_{course.id[:8]}_sec_{section.section_number}_main.mp4"
-        meta = generate_lesson_video(
+        meta = await asyncio.to_thread(
+            generate_lesson_video,
             course.title,
             section.title,
             s_data.get("narration_script", ""),
@@ -457,7 +460,6 @@ async def regenerate_artifact(
             institution_name=inst_name,
         )
         url = f"/api/v1/courses/media/{fname}" if meta.get("video_path") else None
-        import os
 
         vtt_name = os.path.basename(meta["vtt_path"]) if meta.get("vtt_path") else None
         _upsert(
@@ -478,7 +480,8 @@ async def regenerate_artifact(
 
     if artifact_type == "summary_video":
         fname = f"video_{course.id[:8]}_sec_{section.section_number}_summary.mp4"
-        meta = generate_lesson_video(
+        meta = await asyncio.to_thread(
+            generate_lesson_video,
             course.title,
             f"Summary: {section.title}",
             s_data.get("short_summary") or s_data.get("summary", "Summary narration"),
@@ -489,7 +492,6 @@ async def regenerate_artifact(
             institution_name=inst_name,
         )
         url = f"/api/v1/courses/media/{fname}" if meta.get("video_path") else None
-        import os
 
         vtt_name = os.path.basename(meta["vtt_path"]) if meta.get("vtt_path") else None
         _upsert(

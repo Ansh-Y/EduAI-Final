@@ -9,6 +9,7 @@ ENV PYTHONPATH=/app \
 # Install system dependencies including ffmpeg for multi-scene video synthesis
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    espeak-ng \
     libpq-dev \
     gcc \
     curl \
